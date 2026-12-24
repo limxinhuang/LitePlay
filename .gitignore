@@ -1,0 +1,6 @@
+/server/server
+/server/*.exe
+/server/liteplay*
+*.sqlite*
+*.db
+*.db-*
