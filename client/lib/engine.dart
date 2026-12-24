@@ -3,7 +3,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+typedef TrackOption = ({String id, String label, bool selected});
+
 abstract class PlaybackEngine extends ChangeNotifier {
+  List<TrackOption> tracks(bool audio) => const [];
+  Future<void> selectTrack(bool audio, String id) async {}
   int get position;
   int get duration;
   bool get playing;
@@ -12,7 +16,7 @@ abstract class PlaybackEngine extends ChangeNotifier {
   bool get broken;
   double get volume;
   Widget surface();
-  Future<void> open(Uri uri, int start);
+  Future<void> open(Uri uri, int start, Map<String, String> headers);
   Future<void> toggle();
   Future<void> seek(int ms);
   Future<void> setVolume(double value);
@@ -37,6 +41,8 @@ class KitEngine extends PlaybackEngine {
       events.playing,
       events.completed,
       events.volume,
+      events.track,
+      events.tracks,
     ]) {
       _subscriptions.add(
         stream.listen((_) {
@@ -55,6 +61,40 @@ class KitEngine extends PlaybackEngine {
       }),
     );
   }
+  @override
+  List<TrackOption> tracks(bool audio) {
+    final state = _player.state;
+    final selected = audio ? state.track.audio.id : state.track.subtitle.id;
+    final entries = audio ? state.tracks.audio : state.tracks.subtitle;
+    return entries.where((t) => t.id != 'auto' && (!audio || t.id != 'no')).map(
+      (t) {
+        final description = [
+          t.language,
+          t.title,
+          t.codec,
+        ].whereType<String>().where((s) => s.isNotEmpty).join(' · ');
+        return (
+          id: t.id,
+          label: t.id == 'no' ? '关闭字幕' : '${t.id}   $description',
+          selected: t.id == selected,
+        );
+      },
+    ).toList();
+  }
+
+  @override
+  Future<void> selectTrack(bool audio, String id) async {
+    if (audio) {
+      await _player.setAudioTrack(
+        _player.state.tracks.audio.firstWhere((t) => t.id == id),
+      );
+    } else {
+      await _player.setSubtitleTrack(
+        _player.state.tracks.subtitle.firstWhere((t) => t.id == id),
+      );
+    }
+  }
+
   @override
   int get position => _player.state.position.inMilliseconds;
   @override
@@ -76,10 +116,14 @@ class KitEngine extends PlaybackEngine {
     wakelock: false,
   );
   @override
-  Future<void> open(Uri uri, int start) async {
+  Future<void> open(Uri uri, int start, Map<String, String> headers) async {
     final controller = _controller;
     await _player.open(
-      Media(uri.toString(), start: Duration(milliseconds: start)),
+      Media(
+        uri.toString(),
+        start: Duration(milliseconds: start),
+        httpHeaders: headers,
+      ),
     );
     await controller.waitUntilFirstFrameRendered.timeout(
       const Duration(seconds: 20),

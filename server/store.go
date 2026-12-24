@@ -32,6 +32,14 @@ CREATE TABLE IF NOT EXISTS progress (
  completed INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS progress_recent ON progress(updated_at DESC);
+CREATE TABLE IF NOT EXISTS devices (
+ id INTEGER PRIMARY KEY,
+ library TEXT NOT NULL,
+ name TEXT NOT NULL,
+ digest BLOB NOT NULL UNIQUE,
+ created_at INTEGER NOT NULL,
+ revoked_at INTEGER
+);
 `
 
 func openDB(dir string) (*sql.DB, error) {

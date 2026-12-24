@@ -24,8 +24,9 @@ String sizeLabel(int bytes) {
 }
 
 class LibraryPage extends StatefulWidget {
-  const LibraryPage({super.key, required this.api});
+  const LibraryPage({super.key, required this.api, this.onForget});
   final LibraryApi api;
+  final VoidCallback? onForget;
   @override
   State<LibraryPage> createState() => _LibraryState();
 }
@@ -47,12 +48,28 @@ class _LibraryState extends State<LibraryPage> {
   @override
   void initState() {
     super.initState();
+    if (Platform.isAndroid) {
+      androidRewind();
+    }
     try {
       rewind = preference?.readAsStringSync() != 'off';
     } on FileSystemException {
       /* 使用默认设置 */
     }
     load();
+  }
+
+  Future<void> androidRewind([bool? value]) async {
+    try {
+      final enabled = await const MethodChannel(
+        'liteplay/device',
+      ).invokeMethod<bool>('rewind', value);
+      if (mounted && enabled != null) {
+        setState(() => rewind = enabled);
+      }
+    } on PlatformException {
+      /* 设置仅在本次运行生效。 */
+    }
   }
 
   @override
@@ -136,6 +153,10 @@ class _LibraryState extends State<LibraryPage> {
 
   void toggleRewind() async {
     setState(() => rewind = !rewind);
+    if (Platform.isAndroid) {
+      await androidRewind(rewind);
+      return;
+    }
     try {
       final file = preference;
       if (file == null) {
@@ -185,7 +206,7 @@ class _LibraryState extends State<LibraryPage> {
             busy
                 ? '正在连接'
                 : error == null
-                ? '本机服务在线'
+                ? (widget.api.remote ? '家庭服务在线' : '本机服务在线')
                 : '服务或媒体盘不可用',
             style: small,
           ),
@@ -199,13 +220,16 @@ class _LibraryState extends State<LibraryPage> {
         PopupMenuButton<int>(
           tooltip: '播放设置',
           icon: const Icon(Icons.tune_rounded),
-          onSelected: (_) => toggleRewind(),
+          onSelected: (choice) =>
+              choice == 1 ? toggleRewind() : widget.onForget?.call(),
           itemBuilder: (_) => [
             CheckedPopupMenuItem(
               value: 1,
               checked: rewind,
               child: const Text('续播时回退 3 秒'),
             ),
+            if (widget.onForget != null)
+              const PopupMenuItem(value: 2, child: Text('忘记此服务器并重新配对')),
           ],
         ),
       ],
@@ -249,6 +273,8 @@ class _LibraryState extends State<LibraryPage> {
     return Material(
       color: Colors.transparent,
       child: InkWell(
+        autofocus: widget.api.remote && recent.isEmpty && entry == items.first,
+        focusColor: const Color(0xff24594e),
         borderRadius: BorderRadius.circular(12),
         onTap: () => entry.folder ? enter(entry) : play(entry),
         child: Container(
@@ -308,6 +334,7 @@ class _LibraryState extends State<LibraryPage> {
               itemCount: recent.length,
               separatorBuilder: (_, _) => const SizedBox(width: 16),
               itemBuilder: (_, i) => ResumeCard(
+                autofocus: widget.api.remote && i == 0,
                 data: recent[i],
                 onTap: () => play(recent[i].entry),
               ),
@@ -345,53 +372,61 @@ class _LibraryState extends State<LibraryPage> {
   );
 
   @override
-  Widget build(BuildContext context) => CallbackShortcuts(
-    bindings: {
-      const SingleActivator(LogicalKeyboardKey.backspace): () =>
-          back(path.length - 1),
-      const SingleActivator(LogicalKeyboardKey.f5): load,
+  Widget build(BuildContext context) => PopScope(
+    canPop: path.isEmpty,
+    onPopInvokedWithResult: (popped, _) {
+      if (!popped) {
+        back(path.length - 1);
+      }
     },
-    child: Focus(
-      autofocus: true,
-      child: Scaffold(
-        body: Column(
-          children: [
-            topBar(),
-            if (path.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
-                child: breadcrumbs(),
-              ),
-            Expanded(
-              child: busy
-                  ? const Center(child: CircularProgressIndicator())
-                  : error != null
-                  ? Center(
-                      child: SingleChildScrollView(
-                        padding: margin,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.cloud_off_rounded,
-                              color: muted,
-                              size: 46,
-                            ),
-                            const SizedBox(height: 16),
-                            Text(error!, textAlign: TextAlign.center),
-                            const SizedBox(height: 16),
-                            FilledButton.icon(
-                              onPressed: load,
-                              icon: const Icon(Icons.refresh),
-                              label: const Text('重新连接'),
-                            ),
-                          ],
+    child: CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.backspace): () =>
+            back(path.length - 1),
+        const SingleActivator(LogicalKeyboardKey.f5): load,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          body: Column(
+            children: [
+              topBar(),
+              if (path.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+                  child: breadcrumbs(),
+                ),
+              Expanded(
+                child: busy
+                    ? const Center(child: CircularProgressIndicator())
+                    : error != null
+                    ? Center(
+                        child: SingleChildScrollView(
+                          padding: margin,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.cloud_off_rounded,
+                                color: muted,
+                                size: 46,
+                              ),
+                              const SizedBox(height: 16),
+                              Text(error!, textAlign: TextAlign.center),
+                              const SizedBox(height: 16),
+                              FilledButton.icon(
+                                onPressed: load,
+                                icon: const Icon(Icons.refresh),
+                                label: const Text('重新连接'),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    )
-                  : browser(),
-            ),
-          ],
+                      )
+                    : browser(),
+              ),
+            ],
+          ),
         ),
       ),
     ),
@@ -399,7 +434,13 @@ class _LibraryState extends State<LibraryPage> {
 }
 
 class ResumeCard extends StatelessWidget {
-  const ResumeCard({super.key, required this.data, required this.onTap});
+  const ResumeCard({
+    super.key,
+    required this.data,
+    required this.onTap,
+    this.autofocus = false,
+  });
+  final bool autofocus;
   final Recent data;
   final VoidCallback onTap;
   @override
@@ -420,6 +461,8 @@ class ResumeCard extends StatelessWidget {
             ),
           ),
           child: InkWell(
+            autofocus: autofocus,
+            focusColor: const Color(0xff337566),
             onTap: onTap,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),

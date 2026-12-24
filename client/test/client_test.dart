@@ -16,6 +16,123 @@ http.Response json(Object data, [int code = 200]) =>
     http.Response.bytes(utf8.encode(jsonEncode(data)), code);
 
 void main() {
+  test('只接受私网 IPv4 地址，配对完成后用请求头鉴权', () async {
+    for (final input in [
+      '8.8.8.8',
+      '192.168.1.2@foo',
+      '192.168.1.1:8080',
+      '0.0.0.0',
+      '127.0.0.1',
+      '172.32.0.1',
+      '10.0.1.300',
+    ]) {
+      expect(() => lanServer(input), throwsA(isA<ApiFailure>()));
+    }
+    final requests = <http.Request>[];
+    final token = 'x' * 43;
+    final api = LibraryApi.lan(
+      '192.168.0.2',
+      client: MockClient((req) async {
+        requests.add(req);
+        if (req.url.path == '/pair') {
+          return json({'token': token}, 201);
+        }
+        if (req.method == 'HEAD') {
+          return http.Response('', 200);
+        }
+        if (req.url.path.startsWith('/progress/')) {
+          return json({'position_ms': 0, 'duration_ms': 0, 'revision': 0});
+        }
+        return json({'items': []});
+      }),
+    );
+    await api.pair('客厅电视', '012345');
+    await api.folders();
+    await api.recent();
+    await api.prepare('abc');
+    await api.save('abc', 5000, 10000, 0);
+    expect(requests.first.method, 'POST');
+    expect(jsonDecode(requests.first.body)['code'], '012345');
+    expect(requests.first.headers['authorization'], isNull);
+    for (final r in requests.skip(1)) {
+      expect(r.headers['authorization'], 'Bearer $token');
+      expect(r.url.toString(), isNot(contains(token)));
+      expect(r.followRedirects, isFalse);
+    }
+    expect(api.stream('abc').toString(), 'http://192.168.0.2:8080/stream/abc');
+  });
+
+  test('撤销后不再周期重试写入', () async {
+    var writes = 0;
+    final session = PlaybackSession(const Progress(0, 0, 0), (p, d, r) async {
+      writes++;
+      throw const Unauthorized();
+    });
+    await session.report(15, 100);
+    await session.report(35, 100);
+    expect(session.revoked, isTrue);
+    expect(writes, 1);
+  });
+
+  testWidgets('遥控器确认、左右跳转、音轨和字幕菜单、系统返回键', (t) async {
+    final engine = FakeEngine();
+    final api = LibraryApi.lan(
+      '10.0.0.1',
+      token: 'x' * 43,
+      client: MockClient((req) async {
+        if (req.method == 'HEAD') {
+          return http.Response('', 200);
+        }
+        return json({'position_ms': 0, 'duration_ms': 60000, 'revision': 0});
+      }),
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute<String>(
+                builder: (_) => WatchPage(
+                  entry: const Entry('video', '家庭影院.mkv'),
+                  api: api,
+                  rewind: true,
+                  createEngine: () => engine,
+                ),
+              ),
+            ),
+            child: const Text('媒体库'),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('媒体库'));
+    await t.pumpAndSettle();
+    expect(engine.openHeaders, api.headers);
+    await t.sendKeyEvent(LogicalKeyboardKey.select);
+    expect(engine.playing, isFalse);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    expect(engine.position, 10000);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    expect(engine.position, 0);
+    for (final key in [
+      LogicalKeyboardKey.arrowUp,
+      LogicalKeyboardKey.arrowDown,
+    ]) {
+      await t.sendKeyEvent(key);
+      await t.pumpAndSettle();
+      final label = key == LogicalKeyboardKey.arrowUp ? '中文音轨' : '中文字幕';
+      expect(find.text(label), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await t.pumpAndSettle();
+      await t.sendKeyEvent(LogicalKeyboardKey.select);
+      await t.pumpAndSettle();
+      expect(engine.choice, label);
+    }
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('媒体库'), findsOneWidget);
+  });
   test('23:15 回退三秒，可关闭，已完成从头开始', () {
     const record = Progress(1395000, 3150000, 1);
     expect(clock(record.resumeAt(rewind: true)), '23:12');
@@ -251,6 +368,17 @@ void main() {
 }
 
 class FakeEngine extends PlaybackEngine {
+  Map<String, String>? openHeaders;
+  String? choice;
+  @override
+  List<TrackOption> tracks(bool audio) => [
+    (id: '1', label: audio ? '中文音轨' : '中文字幕', selected: false),
+  ];
+  @override
+  Future<void> selectTrack(bool audio, String id) async {
+    choice = tracks(audio).single.label;
+  }
+
   @override
   int position = 0;
   @override
@@ -268,7 +396,8 @@ class FakeEngine extends PlaybackEngine {
   @override
   Widget surface() => const SizedBox();
   @override
-  Future<void> open(Uri uri, int start) async {
+  Future<void> open(Uri uri, int start, Map<String, String> headers) async {
+    openHeaders = headers;
     position = start;
   }
 

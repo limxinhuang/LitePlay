@@ -15,10 +15,15 @@ class PlaybackSession extends ChangeNotifier {
   Future<void>? _writing;
   Progress? conflict;
   bool failed = false;
+  bool revoked = false;
   bool _disposed = false;
 
   Future<void> report(int position, int duration) {
-    if (_disposed || conflict != null || duration <= 0 || position < 0) {
+    if (_disposed ||
+        revoked ||
+        conflict != null ||
+        duration <= 0 ||
+        position < 0) {
       return Future.value();
     }
     _pending = (position: position.clamp(0, duration), duration: duration);
@@ -44,7 +49,13 @@ class PlaybackSession extends ChangeNotifier {
             _changed();
           }
         } on Conflict catch (e) {
+          failed = false;
           conflict = e.current;
+          _pending = null;
+          _changed();
+        } on Unauthorized {
+          failed = true;
+          revoked = true;
           _pending = null;
           _changed();
         } on ApiFailure {

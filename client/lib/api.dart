@@ -51,22 +51,81 @@ class Conflict implements Exception {
   const Conflict(this.current);
 }
 
+class Unauthorized extends ApiFailure {
+  const Unauthorized() : super('设备未配对或授权已撤销，请重新配对。');
+}
+
+Uri lanServer(String input) {
+  final ip = input.trim();
+  final octets = ip.split('.');
+  if (octets.length == 4 &&
+      octets.every(
+        (s) =>
+            RegExp(r'^(0|[1-9][0-9]{0,2})$').hasMatch(s) && int.parse(s) <= 255,
+      )) {
+    final a = int.parse(octets[0]), b = int.parse(octets[1]);
+    if (a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168)) {
+      return Uri(scheme: 'http', host: ip, port: 8080, path: '/');
+    }
+  }
+  throw const ApiFailure('请输入家庭局域网 IPv4 地址，例如 192.168.1.8。');
+}
+
 class LibraryApi {
-  LibraryApi({http.Client? client}) : _http = client ?? http.Client();
+  LibraryApi({http.Client? client})
+    : _http = client ?? http.Client(),
+      _base = Uri.parse('http://127.0.0.1:8080/');
+  LibraryApi.lan(String address, {String? token, http.Client? client})
+    : _base = lanServer(address),
+      _token = token,
+      _http = client ?? http.Client();
   final http.Client _http;
-  static final _base = Uri.parse('http://127.0.0.1:8080/');
+  final Uri _base;
+  String? _token;
+  bool get remote => _base.host != '127.0.0.1';
+  Map<String, String> get headers =>
+      _token == null ? {} : {'Authorization': 'Bearer $_token'};
+  Future<String> pair(String name, String code) async {
+    if (!remote ||
+        !RegExp(r'^[0-9]{6}$').hasMatch(code) ||
+        name.trim().isEmpty) {
+      throw const ApiFailure('请填写设备名称和六位配对码。');
+    }
+    final data = await _call(
+      _base.resolve('pair'),
+      pairing: true,
+      body: {'name': name.trim(), 'code': code},
+    );
+    final token = data['token'];
+    if (token is! String || !RegExp(r'^[a-zA-Z0-9_-]{43}$').hasMatch(token)) {
+      throw const ApiFailure('配对凭据无效，请检查服务端。');
+    }
+    _token = token;
+    return token;
+  }
+
   Uri stream(String id) => _base.replace(pathSegments: ['stream', id]);
 
-  Future<Json> _call(Uri url, {Json? body, bool head = false}) async {
+  Future<Json> _call(
+    Uri url, {
+    Json? body,
+    bool head = false,
+    bool pairing = false,
+  }) async {
     try {
       final request = http.Request(
-        head
+        pairing
+            ? 'POST'
+            : head
             ? 'HEAD'
             : body == null
             ? 'GET'
             : 'PUT',
         url,
       )..followRedirects = false;
+      if (!pairing) {
+        request.headers.addAll(headers);
+      }
       if (body != null) {
         request.headers['Content-Type'] = 'application/json';
         request.body = jsonEncode(body);
@@ -77,6 +136,7 @@ class LibraryApi {
           .timeout(const Duration(seconds: 4));
       switch (response.statusCode) {
         case 200:
+        case 201:
           return head
               ? <String, dynamic>{}
               : jsonDecode(utf8.decode(response.bodyBytes)) as Json;
@@ -86,6 +146,13 @@ class LibraryApi {
               jsonDecode(utf8.decode(response.bodyBytes))['current'],
             ),
           );
+        case 401:
+          if (pairing) {
+            throw const ApiFailure('配对码错误、已使用或已过期。');
+          }
+          throw const Unauthorized();
+        case 429:
+          throw const ApiFailure('尝试次数过多，请在服务端输入 pair 生成新码。');
         case 404:
           throw const ApiFailure('文件或目录已变化，请返回并刷新。');
         case 403:
@@ -96,11 +163,13 @@ class LibraryApi {
           throw const ApiFailure('服务暂时不可用，请稍后重试。');
       }
     } on TimeoutException {
-      throw const ApiFailure('连接超时，请检查本机服务。');
+      throw const ApiFailure('连接超时，请检查网络和服务端。');
     } on http.ClientException {
-      throw const ApiFailure('无法连接本机服务，请先启动 LitePlay 服务端。');
+      throw ApiFailure(
+        remote ? '无法连接，请检查 Wi-Fi、地址和服务端。' : '无法连接本机服务，请先启动 LitePlay 服务端。',
+      );
     } on SocketException {
-      throw const ApiFailure('本机服务已断开。');
+      throw const ApiFailure('服务已断开。');
     } on FormatException {
       throw const ApiFailure('服务返回的数据格式不正确。');
     }

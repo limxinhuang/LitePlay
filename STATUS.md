@@ -1,5 +1,5 @@
 # 开发交接
-M1 本机服务、M2 Flutter Windows 最小客户端已完成。下一里程碑是 M3 配对、撤销和 Android 验证，当前仍只监听本机。
+M1 和 M2 已完成。M3 已实现设备配对、鉴权、撤销和 Android 手机 / 电视测试包，实体设备验收待完成。默认只监听本机。
 
 项目启动时已准备规格和测试要求，尚无应用代码。电视疑似雷鸟鹏系列，影片暂按 1080p 设计，实际型号、编解码、iPad 型号均待验证。
 每轮追加日期、里程碑、变更、实际执行命令和结果、阻塞、待测设备、下轮第一步。
@@ -78,3 +78,35 @@ HTTP 测试覆盖子目录、未知 ID、越界路径、完整 GET、HEAD、首�
 
 - 当前无 M2 交付阻塞。自动化解码不能证明实际屏幕观感、硬解路径、长片稳定性或音画同步。用户自有 MKV/Remux、DTS、ASS、PGS、多音轨、实体设备间接续、Intel Mac 部署、Windows 系统关闭按钮触发保存仍待实测。
 - M3 首先在回环地址和临时数据库上实现配对、鉴权、撤销与拒绝未配对请求的测试，然后再考虑局域网。Android 构建前需安装 SDK Command-line Tools 并重新运行 `flutter doctor -v`。本轮未向手机部署程序。
+
+## 2026-12-24 · M3 局域网设备与 Android 测试包
+
+### 当前交付
+
+- 确认 GitHub 同名仓库 `limxinhuang/LitePlay` 为公开空仓库。检查暂存文件并通过已有 SSH 配置推送 `main`，M1 / M2 基线提交为 `388d183`。HTTPS 本机未配置凭据。未上传 APK、片源、数据库、签名密钥、设备凭据或编译缓存。
+- 服务默认只绑定回环地址。显式传入 `-lan` 才额外监听指定私网 IPv4，局域网所有媒体、进度与健康检查请求都需要有效凭据。本机终端命令 `pair`、`devices`、`revoke 编号` 控制配对与撤销。随机配对码单次有效，2 分钟过期，最多允许 5 次错误。SQLite 存储设备凭据摘要和撤销时间。明文 HTTP 只适用于受信任的家庭网络。
+- 新增 Android 配对页、Android Keystore 凭据存储、进度与取流鉴权、设备忘记操作、电视焦点样式、遥控器按键、音轨和字幕选择。遇到撤销后不再重试进度写入。继续保持 409 版本冲突保护。
+- Windows 10 x64，PowerShell 7.7，Go 1.26.12，Flutter 3.50.4，Dart 3.14.4，OpenJDK 17.0.18，Gradle 9.5.0，Android SDK 36，Build Tools 36.0.0，NDK 28.2.13676358，CMake 3.22.1。使用已有 SDK 组件和许可记录，在用户工具目录补全 Android 环境。未自动调整防火墙、路由器或系统服务。
+
+### 实际验证
+
+| 运行位置与命令 | 结果 |
+| --- | --- |
+| server 下 `gofmt -w .`、`go test -v -count=1 ./...`、`go vet ./...` | 13 项通过，1 项 Windows 文件符号链接权限跳过，目录联接测试通过。包括并发配对、过期及限次、拒绝未授权访问、跨会话进度和撤销持久化。额外用 httptest 实际回环 HTTP 服务验证配对、带凭据 HEAD / GET Range 和撤销后 401 |
+| server 下 `pwsh -NoProfile -File .\verify.ps1` | 通过，确认默认仅回环、部分读取、重启恢复和样本哈希 |
+| `go build -trimpath`，CGO_ENABLED=0，分别设置 windows/amd64 和 darwin/amd64 | 均成功，`go version -m` 确认目标。Intel Mac 程序 SHA-256 为 `9468805c2b568afd3a46148f1bb7e91c059e1bfe05b8beac5a43534344af2713` |
+| client 下 `dart format --output=none --set-exit-if-changed lib tool test`、`flutter analyze --no-pub` | 格式复查无变更，静态分析无问题 |
+| `flutter test --no-pub -r expanded` | 9 项通过，含请求头鉴权、私网地址限制、撤销后停止写入、模拟遥控器按键与音轨字幕菜单选择、系统返回键 |
+| client 下 `pwsh -NoProfile -File .\build-portable.ps1 -DartOnly`、`pwsh -NoProfile -File .\verify.ps1` | Windows 客户端构建和播放回归通过。30 秒临时 H.264 MKV 解码出 640×360 视频帧，定时保存、跳转暂停保存、回退 3 秒续播和冲突保护均通过，样本哈希不变 |
+| `pwsh -NoProfile -File .\build-android.ps1` | 生成 0.3.0+3 家庭测试 APK，60,428,787 字节，位于 `%LOCALAPPDATA%\LitePlay\apk\LitePlay-android-test.apk` |
+| `apksigner verify --verbose`、`aapt dump badging`、`aapt dump xmltree` 和 APK 文件检查 | v2 签名验证成功，使用本机调试签名。minSdk 24，targetSdk 36，存在手机和电视启动入口，armeabi-v7a 和 arm64-v8a 均有应用、Flutter、libmpv 和辅助库 |
+
+### 失败与修复
+
+- 首次服务端编译缺少 os 导入，补齐后重测通过。遥控器测试最初点按文字时出现命中警告，改用方向键及确认键选择菜单项并通过。
+- Android 第一次构建 JVM 申请内存失败。限制单个 Gradle 工作线程、降低堆上限后，仍因 Dart 与 Gradle 同时运行触及系统内存上限。最终将 Flutter AOT 和 Gradle 打包分成两步，复跑脚本成功。首包存在仅带 libmpv 的 x86 目录，已排除并增加两套 ARM 原生库的完整性检查。当前 Gradle 插件仍有旧 DSL 弃用警告，升级至 Gradle / AGP 10 前需验证迁移。
+
+### 待测与下一步
+
+- M3 实机验收未完成。未向手机或电视安装应用，未在实际家庭网络开放端口。无实体遥控器、真实 DTS 音轨及 ASS / PGS 字幕、跨设备 Wi-Fi 接续、后台及断网恢复实测。Windows 单机模拟测试不能替代以上项目。
+- 下一步按 [测试说明](docs/TESTING.md) 用临时目录在授权手机与电视分别配对，验证进度、冲突、撤销和重连。2015 Intel MacBook Air 的 macOS 版本、USB 盘重连与实际运行待核对，试运行命令已补充。未开始 M4。
