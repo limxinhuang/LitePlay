@@ -26,6 +26,7 @@ const guesses = 5
 
 // 只挂载到局域网监听器。授权检查和撤销共享锁，流传输不持锁。
 type access struct {
+	host      string
 	s         *server
 	now       func() time.Time
 	mu        sync.Mutex
@@ -85,6 +86,11 @@ func (a *access) pair(w http.ResponseWriter, r *http.Request) {
 		fail(w, status)
 		return
 	}
+	if r.URL.Path == "/web/pair" {
+		sessionCookie(w, token)
+		reply(w, 201, map[string]any{"device_id": id})
+		return
+	}
 	reply(w, 201, map[string]any{"device_id": id, "token": token})
 }
 
@@ -117,6 +123,11 @@ func (a *access) exchange(name, code string) (int64, string, int) {
 
 func (a *access) authorize(r *http.Request) (<-chan struct{}, error) {
 	auth := r.Header.Values("Authorization")
+	if len(auth) == 0 {
+		if c, err := r.Cookie(browserCookie); err == nil {
+			auth = []string{"Bearer " + c.Value}
+		}
+	}
 	if len(auth) != 1 {
 		return nil, sql.ErrNoRows
 	}
@@ -176,11 +187,27 @@ func (w guardedWriter) Write(p []byte) (int, error) {
 func (a *access) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if r.Header.Get("Origin") != "" {
+	if (a.host != "" && r.Host != a.host) || !sameSiteRequest(w, r) {
 		fail(w, 403)
 		return
 	}
-	if r.URL.Path == "/pair" && r.Method == "POST" {
+	if servePage(w, r) {
+		return
+	}
+	if r.Method == "POST" && (r.URL.Path == "/web/pair" || r.URL.Path == "/web/forget") {
+		if !browserWrite(r) {
+			fail(w, 403)
+			return
+		}
+		if r.URL.Path == "/web/forget" {
+			sessionCookie(w, "")
+			w.WriteHeader(204)
+			return
+		}
+		a.pair(w, r)
+		return
+	}
+	if r.URL.Path == "/pair" && r.Method == "POST" && r.Header.Get("Origin") == "" {
 		a.pair(w, r)
 		return
 	}
@@ -192,6 +219,10 @@ func (a *access) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		fail(w, 500)
+		return
+	}
+	if len(r.Header.Values("Authorization")) == 0 && r.Method != "GET" && r.Method != "HEAD" && !browserWrite(r) {
+		fail(w, 403)
 		return
 	}
 	a.s.ServeHTTP(guardedWriter{w, stop}, r)

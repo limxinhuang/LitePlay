@@ -87,6 +87,15 @@ try {
     if ((Test-Path -LiteralPath $full) -and
         [IO.Path]::GetDirectoryName($full) -eq [IO.Path]::GetTempPath().TrimEnd('\','/') -and
         [IO.Path]::GetFileName($full) -match '^LitePlay-[0-9a-f-]{36}$') {
-        Remove-Item -LiteralPath $full -Recurse -Force
+        # Windows 进程退出后可执行文件有时仍被短暂占用。
+        for ($attempt = 0; $attempt -lt 8; $attempt++) {
+            try {
+                Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction Stop
+                break
+            } catch {
+                if ($attempt -eq 7) { throw }
+                Start-Sleep -Milliseconds 300
+            }
+        }
     }
 }

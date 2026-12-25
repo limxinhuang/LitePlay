@@ -11,6 +11,7 @@ import (
 )
 
 type server struct {
+	compat  compatibility
 	db      *sql.DB
 	media   string
 	library string

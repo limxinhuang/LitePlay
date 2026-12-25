@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -33,12 +34,18 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	path := r.URL.Path
 	switch {
+	case servePage(w, r):
+		return
 	case path == "/health" && r.Method == "GET":
 		root, err := s.root()
 		if err == nil {
 			root.Close()
 		}
 		reply(w, 200, map[string]any{"status": "ok", "media_available": err == nil})
+	case (strings.HasPrefix(path, "/hls/") || strings.HasPrefix(path, "/sub/")) && (r.Method == "GET" || r.Method == "HEAD"):
+		s.compatible(w, r)
+	case strings.HasPrefix(path, "/play/") && r.Method == "GET":
+		s.plan(w, r, strings.TrimPrefix(path, "/play/"))
 	case path == "/folders" && r.Method == "GET":
 		s.folders(w, r)
 	case strings.HasPrefix(path, "/stream/") && (r.Method == "GET" || r.Method == "HEAD"):
@@ -112,28 +119,37 @@ func (w *streamWriter) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 
-func (s *server) stream(w http.ResponseWriter, r *http.Request, id string) {
+func (s *server) openVideo(w http.ResponseWriter, id string) (*os.File, item) {
 	v, err := s.lookup(id, "video")
 	if err != nil {
 		dbError(w, err)
-		return
+		return nil, v
 	}
 	root, err := s.root()
 	if err != nil {
 		fail(w, 503)
-		return
+		return nil, v
 	}
 	defer root.Close()
 	f, actual, err := inspectVideo(root, v.path)
 	if err != nil {
 		fail(w, 404)
+		return nil, v
+	}
+	if actual.Size != v.Size || actual.mtime != v.mtime || actual.key != v.key {
+		f.Close()
+		fail(w, 404)
+		return nil, v
+	}
+	return f, v
+}
+
+func (s *server) stream(w http.ResponseWriter, r *http.Request, id string) {
+	f, v := s.openVideo(w, id)
+	if f == nil {
 		return
 	}
 	defer f.Close()
-	if actual.Size != v.Size || actual.mtime != v.mtime || actual.key != v.key {
-		fail(w, 404)
-		return
-	}
 	w.Header().Set("Content-Type", mediaType(v.Name))
 	http.ServeContent(&streamWriter{ResponseWriter: w}, r, v.Name, time.Unix(0, v.mtime), f)
 }

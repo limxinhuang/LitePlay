@@ -23,3 +23,34 @@ chmod u+x ./liteplay-darwin-amd64
 ```
 
 另开终端执行 `curl -fsS http://127.0.0.1:8080/health` 和 `curl -fsS http://127.0.0.1:8080/folders`。模拟文件只验证服务启动和目录读取。确认本机访问后再按 README 指定私网地址测试配对，无需设置开机服务。
+
+## M4 自动验收
+
+Windows 需要 Go、FFmpeg 和 ffprobe。测试样本使用合成画面与静音输入，不读取家庭片源。Go 测试会在缺少 FFmpeg 时跳过媒体用例。浏览器验收另需 Node.js、本机 Chrome、Playwright 和测试用 hls.js。下面从项目根目录运行，测试依赖放在用户目录中。先确保 8080 空闲。
+
+```powershell
+$env:Path = "$HOME\tools\go1.26.12\go\bin;$env:Path"
+$tools = "$env:LOCALAPPDATA\LitePlay\web-tests"
+npm.cmd install --prefix $tools --no-fund --no-audit playwright@1.62.1 hls.js@1.7.5
+$env:NODE_PATH = "$tools\node_modules"
+node "$env:NODE_PATH\playwright\cli.js" install webkit
+Set-Location server
+$env:LITEPLAY_BROWSER_TEST = '1'
+go test -count=1 -v ./...
+go vet ./...
+node --check web/app.js
+node verify-web.cjs --hls
+node verify-web.cjs --webkit
+```
+
+- 浏览器配对测试使用独立的回环端口与真实 Chrome Cookie，验证刷新后仍能取流、保存进度、撤销后拒绝访问。默认不设置 `LITEPLAY_BROWSER_TEST` 时跳过此用例。
+- Go 媒体验收生成 H.264、HEVC 的 MKV，检验点播列表、音频编码、字幕、输入文件身份、输出限制，并按顺序对比原片和分片的所有解码帧。静音音轨可验证格式转换，无法验证听感和音画同步。
+- Chrome 与 Windows WebKit 打开实际服务网页，检查目录触控、直放、进度、冲突和窄屏布局。Chrome 的 `--hls` 另在独立测试页用 hls.js 验证跨分片播放、来回跳转和 WebVTT 提示。正式网页不加载 hls.js。Windows WebKit 的媒体实现与 iPad Safari 有差异。
+- Windows 或 Intel Mac 试运行时，先确认使用的 FFmpeg 和 ffprobe 都有 fd 输入协议，并且能从服务进程的 PATH 找到。网页运行无需 Node.js。
+
+### iPad 自测
+
+1. 在可信 Wi-Fi 下按 README 配对，记录机型、iPadOS 与 Safari 版本。先用临时目录中的短 H.264 / AAC MP4 检查有声直放、全屏、拖动与锁屏恢复。
+2. 用 MKV 检查 H.264 及 HEVC。记录首帧等待时间、跨分片是否有停顿、拖动到十几分钟后的误差、音画同步、切换音轨及 ASS 字幕。用含 PGS 的片段确认提示。记录家庭硬盘首次读取及大码率分片的耗时。
+3. 电视在 23:15 暂停，iPad 打开同一条记录应从约 23:12 开始。在 iPad 另选位置退出，电脑再打开。关闭回退后应从保存位置继续。检查两端同时保存时旧会话提示冲突，撤销配对后后续请求被拒绝。
+4. 断开 Wi-Fi 并重连，测试切换标签、后台、手动返回与自动连播。若 Safari 阻止自动播放，手动点击播放。记录首个失败步骤和编码信息，避免在公开问题中粘贴文件名、播放记录、配对码或 Cookie。

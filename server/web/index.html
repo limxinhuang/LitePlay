@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#10151a" />
+    <title>LitePlay · 家庭影院</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/app.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <div class="brand">
+          <svg viewBox="0 0 36 36" aria-hidden="true">
+            <path fill="currentColor" d="M6 7Q6 2 11 4L31 15Q35 18 31 21L11 32Q6 34 6 29Z" />
+            <path stroke="#10151a" stroke-width="3" d="M14 3v30" /></svg
+          >LitePlay
+        </div>
+        <button id="settings" hidden aria-label="播放设置">
+          <svg viewBox="0 0 24 24">
+            <path
+              d="M3 7h4m4 0h10M3 17h10m4 0h4M7 4v6m10 4v6"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+            /></svg
+          >设置
+        </button>
+      </div>
+    </header>
+    <main>
+      <div id="notice" role="status" hidden></div>
+      <form id="pair" hidden>
+        <span class="label">LITEPLAY · 家庭影院</span>
+        <h1>连接媒体库</h1>
+        <p>在电脑的服务终端输入 <code>pair</code>，获取两分钟内有效的配对码。</p>
+        <label>设备名称<input id="name" value="iPad" maxlength="32" required /></label>
+        <label
+          >六位配对码<input
+            id="code"
+            type="text"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            placeholder="000000"
+            pattern="[0-9]{6}"
+            maxlength="6"
+            required
+        /></label>
+        <button class="primary">配对并进入</button>
+      </form>
+      <section id="prefs" hidden>
+        <h2>播放设置</h2>
+        <label><input id="rewind" type="checkbox" checked />续播时回退 3 秒</label>
+        <label><input id="autoNext" type="checkbox" />自动播放下一集</label>
+        <button id="forget">忘记此服务器</button>
+        <button id="done" class="primary">完成</button>
+      </section>
+      <section id="library" hidden>
+        <section id="recent" hidden>
+          <h2>继续观看</h2>
+          <div id="cards"></div>
+        </section>
+        <div class="line">
+          <nav id="crumbs" aria-label="目录"></nav>
+          <button id="refresh">刷新</button>
+        </div>
+        <div id="rows"></div>
+      </section>
+      <section id="watch" hidden>
+        <div class="line">
+          <button id="back">‹ 返回</button>
+          <h2 id="title"></h2>
+        </div>
+        <div class="screen"><video controls playsinline preload="metadata"></video></div>
+        <div id="info" role="status"></div>
+        <div class="controls">
+          <button id="prev">上一集</button><button id="next">下一集</button>
+          <label
+            >倍速<select id="rate">
+              <option>0.75</option>
+              <option selected>1</option>
+              <option>1.25</option>
+              <option>1.5</option>
+              <option>2</option>
+            </select></label
+          >
+          <label id="audioBox" hidden>音轨<select id="audio"></select></label>
+          <label id="subBox" hidden>字幕<select id="sub"></select></label>
+        </div>
+        <p id="hint"></p>
+      </section>
+    </main>
+  </body>
+</html>

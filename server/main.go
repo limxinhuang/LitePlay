@@ -29,7 +29,7 @@ func serve(listener net.Listener, handler http.Handler) error {
 // 本机免配对只适用于单独绑定的回环监听器，不能由局域网请求头选择。
 func localOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if (r.Host != address && r.Host != "localhost:8080") || r.Header.Get("Origin") != "" {
+		if (r.Host != address && r.Host != "localhost:8080") || !sameSiteRequest(w, r) {
 			fail(w, 403)
 			return
 		}
@@ -63,6 +63,7 @@ func main() {
 		}
 		defer listener.Close()
 		gate := newAccess(s)
+		gate.host = target
 		go func() {
 			if serve(listener, gate) != nil {
 				log.Fatal("局域网服务已中断")
