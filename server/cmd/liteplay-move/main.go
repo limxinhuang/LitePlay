@@ -1,12 +1,15 @@
-// Command liteplay-move 是 M20 Windows 发送端的当前用户模式 CLI。
+// Command liteplay-move 是 M20 Windows 发送端 CLI 与宿主。
 // 阶段 D 提供绑定导入、一次性兑换、能力查询、只读目录浏览、仅复制上传
 // （分块续传、暂停恢复、整批回执），以及显式确认后的搬移与源清理运维
 // （整批删除闸门、失败停止、崩溃对账、永久保留）。
+// 阶段 E 提供 serve 宿主（当前用户模式与 SCM 服务模式）与受 ACL 保护的
+// 命名管道本机协议，供 Flutter 管理器连接；服务安装须显式确认。
 // 输出不包含令牌、一次性秘密或本机绝对路径。
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,9 +20,12 @@ import (
 	"strings"
 	"time"
 
+	"liteplay/server/internal/movehost"
 	"liteplay/server/internal/moveproto"
 	"liteplay/server/internal/movesource"
 )
+
+const engineBuild = "m20-e1"
 
 func defaultDataDir() string {
 	if runtime.GOOS == "windows" {
@@ -56,11 +62,18 @@ func usage() {
   cleanup-keep -batch 编号          永久保留剩余源文件
   cleanup-confirm -batch 编号 -file 引用 -result deleted|kept  核实未知项后确认对账
   forget                 清除本机绑定与凭据
+宿主（阶段 E，仅 Windows）:
+  serve [-service]       启动搬移宿主与命名管道（当前用户模式；-service 为 SCM 服务模式）
+  host-info              查看宿主发现信息（管道名、模式）
+  service-install -yes [-account 账户] [-auto]  显式安装服务（默认手动启动、LocalService 低权限身份）
+  service-uninstall -yes 停止并删除服务（保留数据目录，不删除媒体）
+  service-start / service-stop / service-status  服务运维
 `)
 }
 
 func main() {
 	dataDir := defaultDataDir()
+	dataExplicit := false
 	// -data 必须出现在命令之前（见用法）。
 	var rest []string
 	args := os.Args[1:]
@@ -73,10 +86,12 @@ func main() {
 			}
 			i++
 			dataDir = args[i]
+			dataExplicit = true
 			continue
 		}
 		if strings.HasPrefix(a, "-data=") || strings.HasPrefix(a, "--data=") {
 			dataDir = strings.SplitN(a, "=", 2)[1]
+			dataExplicit = true
 			continue
 		}
 		rest = append(rest, args[i:]...)
@@ -87,19 +102,34 @@ func main() {
 		os.Exit(2)
 	}
 	cmd := rest[0]
+	// 服务模式默认数据目录在受控 ProgramData 子目录（除非显式 -data）。
+	if cmd == "serve" && !dataExplicit {
+		wantService := movehost.IsWindowsService()
+		for _, a := range rest[1:] {
+			if a == "-service" || a == "--service" {
+				wantService = true
+			}
+		}
+		if wantService {
+			dataDir = movehost.ServiceDataDir()
+		}
+	}
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
-	var alias, dirID, cursor, batch, fileID, result string
+	var alias, dirID, cursor, batch, fileID, result, account string
 	var mbps, chunk int
-	var yes bool
+	var yes, service, auto bool
 	fs.StringVar(&alias, "alias", "", "设备别名")
 	fs.StringVar(&dirID, "dir", "", "目录引用")
 	fs.StringVar(&cursor, "cursor", "", "分页游标")
 	fs.StringVar(&batch, "batch", "", "批次编号")
 	fs.StringVar(&fileID, "file", "", "文件引用")
 	fs.StringVar(&result, "result", "", "确认结果（deleted|kept）")
+	fs.StringVar(&account, "account", "", "服务运行账户（默认 LocalService）")
 	fs.IntVar(&mbps, "mbps", 0, "限速上限（Mbps，0 用服务端公布值）")
 	fs.IntVar(&chunk, "chunk", 0, "分块字节数（0 用默认）")
-	fs.BoolVar(&yes, "yes", false, "显式确认搬移将删除源文件")
+	fs.BoolVar(&yes, "yes", false, "显式确认（搬移删除源文件 / 安装卸载服务）")
+	fs.BoolVar(&service, "service", false, "SCM 服务模式")
+	fs.BoolVar(&auto, "auto", false, "服务自动启动（默认手动）")
 	if err := fs.Parse(rest[1:]); err != nil {
 		os.Exit(2)
 	}
@@ -115,14 +145,74 @@ func main() {
 		fmt.Fprintln(os.Stderr, "初始化失败：", err)
 		os.Exit(1)
 	}
-	if err := run(e, cmd, fs.Args(), alias, dirID, cursor, batch, fileID, result, mbps, chunk, yes); err != nil {
+	if err := run(e, cmd, fs.Args(), alias, dirID, cursor, batch, fileID, result, mbps, chunk, yes, service, auto, account, dataDir, dataExplicit); err != nil {
 		fmt.Fprintln(os.Stderr, "错误：", err)
 		os.Exit(1)
 	}
 }
 
-func run(e *movesource.Engine, cmd string, pos []string, alias, dirID, cursor, batch, fileID, result string, mbps, chunk int, yes bool) error {
+func run(e *movesource.Engine, cmd string, pos []string, alias, dirID, cursor, batch, fileID, result string, mbps, chunk int, yes, service, auto bool, account, dataDir string, dataExplicit bool) error {
 	switch cmd {
+	case "serve":
+		return runServe(e, dataDir, service)
+	case "host-info":
+		return runHostInfo(dataDir)
+	case "service-install":
+		if runtime.GOOS != "windows" {
+			return errors.New("服务安装仅支持 Windows")
+		}
+		if !yes {
+			return errors.New("安装服务会修改系统服务配置；请确认并加 -yes 显式执行")
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			return errors.New("无法定位当前可执行文件")
+		}
+		ownerSID, err := movehost.CurrentSID()
+		if err != nil {
+			return err
+		}
+		dir := dataDir
+		if !dataExplicit {
+			dir = movehost.ServiceDataDir()
+		}
+		if err := movehost.InstallService(exe, dir, ownerSID, account, auto); err != nil {
+			return err
+		}
+		fmt.Println("服务已安装（默认手动启动）。用 service-start 启动；卸载用 service-uninstall -yes。")
+		fmt.Println("注意：服务以独立身份运行，凭据须在服务模式下经管道重新导入绑定。")
+		return nil
+	case "service-uninstall":
+		if runtime.GOOS != "windows" {
+			return errors.New("服务卸载仅支持 Windows")
+		}
+		if !yes {
+			return errors.New("卸载服务会修改系统服务配置；请确认并加 -yes 显式执行")
+		}
+		if err := movehost.UninstallService(); err != nil {
+			return err
+		}
+		fmt.Println("服务已停止并删除。数据目录保留（绑定、任务与账本），不删除任何媒体。")
+		return nil
+	case "service-start":
+		if err := movehost.StartService(); err != nil {
+			return err
+		}
+		fmt.Println("服务启动指令已提交。")
+		return nil
+	case "service-stop":
+		if err := movehost.StopService(); err != nil {
+			return err
+		}
+		fmt.Println("服务停止指令已提交（任务停在安全边界）。")
+		return nil
+	case "service-status":
+		st, err := movehost.ServiceStatus()
+		if err != nil {
+			return err
+		}
+		fmt.Println("服务状态：", st)
+		return nil
 	case "import":
 		if len(pos) != 1 {
 			return errors.New("请指定绑定文件路径")
@@ -420,6 +510,83 @@ func cleanupCtx() (context.Context, context.CancelFunc) {
 		cancel()
 	}()
 	return ctx, cancel
+}
+
+// runServe 启动宿主与命名管道。当前用户模式：关窗口可继续（进程仍在），
+// 注销或重启后不继续；服务模式由 SCM 托管，无人登录也可运行。
+// 不自动安装服务、不注册自启、不创建系统用户。
+func runServe(e *movesource.Engine, dataDir string, service bool) error {
+	if runtime.GOOS != "windows" {
+		return errors.New("serve 仅支持 Windows（命名管道与 DPAPI）")
+	}
+	mode := "user"
+	ownerSID, err := movehost.CurrentSID()
+	if err != nil {
+		return err
+	}
+	account := ""
+	if service || movehost.IsWindowsService() {
+		mode = "service"
+		rec, err := movehost.LoadOwner(dataDir)
+		if err != nil {
+			return err
+		}
+		ownerSID = rec.OwnerSID
+		account = rec.Account
+	}
+	h, err := movehost.NewHost(e, mode, ownerSID, engineBuild)
+	if err != nil {
+		return err
+	}
+	h.ServiceIdent = account
+	p, err := movehost.ListenPipe(dataDir, ownerSID)
+	if err != nil {
+		h.Close()
+		return err
+	}
+	if err := movehost.WriteHostInfo(dataDir, movehost.PipeName(dataDir), mode, engineBuild, os.Getpid()); err != nil {
+		p.Close()
+		h.Close()
+		return err
+	}
+	r := movehost.NewRunner(h, p)
+	if mode == "service" {
+		// SCM 托管：状态与停止由服务处理器报告。
+		return movehost.RunService(r)
+	}
+	r.Start()
+	fmt.Println("搬移宿主已启动（当前用户模式）。管理器可经命名管道连接。")
+	fmt.Println("按 Ctrl+C 停止；注销或重启后任务不继续（需服务模式）。")
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	<-sig
+	fmt.Println("正在停止：拒绝新请求，等待任务到达安全停点…")
+	r.Stop()
+	fmt.Println("宿主已停止。")
+	return nil
+}
+
+func runHostInfo(dataDir string) error {
+	raw, err := os.ReadFile(filepath.Join(dataDir, "host.json"))
+	if err != nil {
+		fmt.Println("宿主未运行（无发现信息）。用 serve 启动。")
+		return nil
+	}
+	var info struct {
+		Pipe        string `json:"pipe"`
+		Mode        string `json:"mode"`
+		HostVersion string `json:"hostVersion"`
+		Build       string `json:"build"`
+		PID         int    `json:"pid"`
+		Started     int64  `json:"started"`
+	}
+	if json.Unmarshal(raw, &info) != nil {
+		return errors.New("发现信息损坏")
+	}
+	fmt.Printf("管道：%s\n模式：%s  协议：%s  构建：%s\n进程：%d  启动：%s\n",
+		info.Pipe, info.Mode, info.HostVersion, info.Build, info.PID,
+		time.UnixMilli(info.Started).Format("2006-01-02 15:04:05"))
+	return nil
 }
 
 func printCleanupReport(rep *movesource.CleanupReport) {
