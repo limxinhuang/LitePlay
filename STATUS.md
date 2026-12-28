@@ -1,5 +1,5 @@
 # 开发交接
-最新进度见文末 M19。Android 0.8.3 将 0.8.2 的分段缓存用于家庭加密直连，沿用服务端 1601，待实机验证。见[家庭直连和远程原片缓冲](docs/RELAY.md)。
+最新进度见文末 M20 阶段 A（搬移基线与隔离夹具）。播放最近可运行版本仍为 M19：Android 0.8.3 将 0.8.2 的分段缓存用于家庭加密直连，沿用服务端 1601，待实机验证。见[家庭直连和远程原片缓冲](docs/RELAY.md)。
 
 M1 至 M4 代码已交付。用户已用上一阶段家庭测试包在 2015 年 MacBook Air（macOS 12.x）和手机上验证样本播放、进度拖动及断点续播。M5 已实现 macOS 客户端工程、Intel Mac 服务端部署示例、外接盘重连和稳定性测试。默认只监听本机。Mac 原生构建、真实挂载、登录启动及整夜运行仍待验收，见 [Mac 指南](docs/MACOS.md)。电视旧版已安装并配对，用户反馈进入媒体库后方向键无响应。Android 0.5.1 已调整电视目录焦点，待电视复测。用户确认手机亮度和进度拖动正常。0.5.2 已将手机右侧纵滑改为直接调节系统媒体音量。用户反馈播放过程中会自动息屏，0.5.3 已启用 Android 播放亮屏，待实机复测。iPad Safari 尚待实测反馈。
 
@@ -415,3 +415,36 @@ HTTP 测试覆盖子目录、未知 ID、越界路径、完整 GET、HEAD、首�
 - 用户确认后续由其他 AI 实施，再独立核验。设计入口为 [MOVE_DESIGN.md](docs/MOVE_DESIGN.md)，配套 [MOVE_CONTRACT.md](docs/MOVE_CONTRACT.md) 与 [MOVE_ACCEPTANCE.md](docs/MOVE_ACCEPTANCE.md)。仍以 M19 为最近可运行版本。此记录不构成实施、部署或删除授权。
 - Windows / PowerShell 7 通过 Get-Content 校对内部链接、表格列数和 63 个唯一用例编号，使用 Compress-Archive 生成用户 tmp 目录中的 LitePlay-Move-Design-v1.0.zip，ZipFile 与 Get-FileHash 核验三份文档逐项一致。不含代码、配置及附件。
 - 未更改程序或线上服务，未测试搬移功能。下一步由实施者在获准后按阶段交付，复核时独立验证整批回执、目标保护、源文件身份、断电恢复与播放回归。云主机迁移和高危告警处置另行评估。
+
+## 2026-12-28 · M20 阶段 A · 搬移基线与隔离夹具（仅测试基础设施，未改播放行为）
+
+### 交付
+
+- 核实基线：设计所述“大量本地修改”已归档于提交 `0bd9f77`，工作区干净。确认中转 broker 对客户端首字节 22（TLS handshake）与反向注册分流、内层 TLS 由树莓派终结，**搬移可复用现有中转且无需修改中转**；`/admin/api/[a-z-]+` 代理可承载 `move-*` 管理路径。决策记录见 [MOVE_DECISIONS.md](docs/MOVE_DECISIONS.md)。
+- 新增 `server/internal/movetest`：隔离夹具（两个源目录、空目标卷、数据区、目录外哨兵）、确定性合成字节、流式独立 SHA-256、FFmpeg 可解码样本助手。新增 `server/internal/moveproto`：协议版本、错误码、冻结清单规范序列化与固定测试向量、`.lpmove` 绑定格式校验、严格解码。两者均为纯数据/夹具代码，不接入现有服务，播放行为零改动。
+- 新增 `server/verify-loopback.py`：`verify.ps1` 的跨平台等价验收（本会话无 pwsh 7）。真实构建并启动进程，断言仅回环监听、206、重启 ID 与进度恢复、样本哈希不变，仅用系统临时目录。
+
+### 实际验证（Windows 10 x64，PowerShell 5.1，Go 1.26.12，Node 22.23.4，Playwright 1.63.0 经 NODE_PATH，系统 Chrome，FFmpeg 9.0.1，Flutter 3.50.4 / Dart 3.14.4，LLVM-MinGW 20261215，WSL Ubuntu）
+
+| 命令（server 或 client 下） | 结果 |
+| --- | --- |
+| `gofmt -l .`、`go vet ./...`、`go mod verify` | 通过，all modules verified |
+| `go test -count=1 ./...` | 通过（含 movetest、moveproto） |
+| `LITEPLAY_BROWSER_TEST=1 go test -count=1 -v ./...` | Chrome 面板、配对、会话、整盘浏览器用例通过；TestSymlinkEscape 因 Windows 权限跳过，TestDirectBufferedPlayback 未启用 Dart 跳过 |
+| `LITEPLAY_RELAY_DART=1 go test -p 1 -run '^Test(DirectBufferedPlayback\|RemotePlayback\|RemoteReadOrder)$' .` | 3 项通过；家庭直连 2 次 GET、524288 字节，与 M19 一致；回环测速 2238.69 Mbps、首字节 2 ms |
+| `python verify-loopback.py` | 通过：仅 127.0.0.1:8080、206 bytes 2-5/16、重启进度 1395000/3150000 ms 版本 1、样本哈希不变 |
+| client：`dart pub get --enforce-lockfile --offline`、`flutter analyze --no-pub`、`flutter test --no-pub`、`tool/buffer_check.dart` | 依赖锁定成功、分析无问题、28 项通过、缓冲 19 组通过 |
+| `CGO_ENABLED=1 CC=clang go test -p 2 -race -count=1 ./...` | 首次与跨平台构建/WSL 并行时 1 项失败（摘要未保留），单独复跑全部通过、无竞态报告 |
+| `CGO_ENABLED=1 CC=clang LITEPLAY_BROWSER_TEST=1 LITEPLAY_RELAY_DART=1 go test -p 1 -race -count=1 ./...` | 完整组合通过，无竞态报告 |
+| `CGO_ENABLED=0 GOPROXY=off` 交叉 `go build -trimpath` 与 `go vet`（linux/arm64、linux/amd64、darwin/amd64） | 均通过 |
+| WSL Ubuntu 运行 linux/amd64 测试二进制 | 首次双连跑中第二遍 TestReplacedVideo 报 SQLite 初始化失败，随后三次（含双连跑）全部通过，未复现；FFmpeg 缺失跳过 3 项、浏览器未启用跳过 4 项、Dart 未启用跳过 1 项。WSL 仍提示 systemd 用户会话未启动 |
+
+### 失败与限制
+
+- 本会话无 pwsh 7（仅 Windows PowerShell 5.1），`verify.ps1` 的 `#Requires -Version 7.0` 不满足，改用等价 Python 脚本覆盖相同断言。WebKit 需 build 2359，本机仅 2336，WebKit 用例本轮不可用。Node 为 22.23.4（历史记录为 24.13.0）。
+- 两处偶发失败（竞态首跑、WSL 第二遍）均在单独复跑中消失，未保留首次详细日志，不能归因；后续阶段如复现需保留完整输出。
+- 未接触真实媒体、线上中转、树莓派或公司服务器；未安装服务、未改防火墙/路由器/系统服务。合成字节不是可解码视频，播放回归沿用既有合成样本与浏览器用例。
+
+### 下一步
+
+- 阶段 B：`movesink` 只读目录枚举（dirId、空目录、越界拒绝、换盘失效）、绑定签发/兑换/撤销、`/move/v1` 独立鉴权分发（不放宽播放白名单）、Windows 引擎绑定导入与目录浏览。普通播放令牌不得获得搬移权限。
