@@ -2,13 +2,16 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'api.dart';
+import 'design.dart';
 import 'library.dart';
 import 'pairing.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
-  runApp(LitePlay(api: Platform.isAndroid ? null : LibraryApi()));
+  runApp(
+    LitePlay(api: Platform.isAndroid || Platform.isMacOS ? null : LibraryApi()),
+  );
 }
 
 class LitePlay extends StatelessWidget {
@@ -19,12 +22,37 @@ class LitePlay extends StatelessWidget {
     debugShowCheckedModeBanner: false,
     title: 'LitePlay',
     theme: ThemeData(
-      brightness: Brightness.dark,
+      brightness: Brightness.light,
       colorScheme: ColorScheme.fromSeed(
-        seedColor: mint,
-        brightness: Brightness.dark,
-        primary: mint,
+        seedColor: accentBlue,
+        brightness: Brightness.light,
+        primary: accentBlue,
         surface: panel,
+        onSurface: textInk,
+        onPrimary: Colors.white,
+        secondary: const Color(0xff007e82),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(48, 52),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+        ),
+      ),
+      inputDecorationTheme: InputDecorationThemeData(
+        filled: true,
+        fillColor: panel,
+        prefixIconColor: accentBlue,
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: const BorderSide(color: Color(0xffcedcf2)),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: const BorderSide(color: accentBlue, width: 2),
+        ),
       ),
       scaffoldBackgroundColor: background,
       fontFamily: Platform.isWindows ? 'Microsoft YaHei UI' : null,
@@ -33,6 +61,8 @@ class LitePlay extends StatelessWidget {
         waitDuration: Duration(milliseconds: 400),
       ),
     ),
-    home: api == null ? const PairingPage() : LibraryPage(api: api!),
+    home: api == null
+        ? PairingPage(allowLocal: Platform.isMacOS)
+        : LibraryPage(api: api!),
   );
 }

@@ -8,13 +8,18 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 )
 
 type server struct {
-	compat  compatibility
-	db      *sql.DB
-	media   string
-	library string
+	volume     volumeGuard
+	compat     compatibility
+	db         *sql.DB
+	media      string
+	library    string
+	selected   atomic.Pointer[libraryScope]
+	sharedOnly bool
+	scan       catalogScan
 }
 
 // 解析已有的父目录，避免通过链接把新建的数据目录放进媒体库。
@@ -59,6 +64,10 @@ func containsDir(parent, child string) bool {
 }
 
 func newServer(media, data string) (*server, error) {
+	return newLibraryServer(media, data, "")
+}
+
+func newLibraryServer(media, data, volumeID string) (*server, error) {
 	if media == "" || data == "" {
 		return nil, errors.New("请同时指定 -media 和 -data")
 	}
@@ -77,14 +86,37 @@ func newServer(media, data string) (*server, error) {
 	if err != nil {
 		return nil, errors.New("无法初始化 SQLite，请检查数据目录")
 	}
-	return &server{db: db, media: m, library: fmt.Sprintf("%x", sha256.Sum256([]byte(m)))}, nil
+	// 旧库以规范路径标识。新版启动器按文件系统 UUID 隔离同一挂载点的不同卷。
+	key := m
+	if volumeID != "" {
+		key = "volume:" + strings.ToLower(volumeID)
+	}
+	s := &server{db: db, media: m, library: fmt.Sprintf("%x", sha256.Sum256([]byte(key)))}
+	if err := s.loadScope(); err != nil {
+		db.Close()
+		return nil, errors.New("无法读取媒体库目录设置")
+	}
+	return s, nil
 }
 
-func (s *server) root() (*os.Root, error) {
+func (s *server) root() (opened *os.Root, err error) {
+	defer func() {
+		if err != nil && s.volume.expected != "" {
+			s.volume.invalidate()
+		}
+	}()
 	// 每次重新打开以支持整盘离线后重连，拒绝根路径被换成其他位置。
 	current, err := realPath(s.media)
 	if err != nil || current != s.media {
 		return nil, os.ErrNotExist
 	}
-	return os.OpenRoot(s.media)
+	root, err := os.OpenRoot(s.media)
+	if err != nil {
+		return nil, err
+	}
+	if !s.volume.accept(root) {
+		root.Close()
+		return nil, os.ErrNotExist
+	}
+	return root, nil
 }

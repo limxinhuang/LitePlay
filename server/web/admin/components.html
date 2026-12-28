@@ -1,0 +1,150 @@
+{{define "icons"}}
+  <svg class="icons" aria-hidden="true"><defs>
+    <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+    <symbol id="i-chip" viewBox="0 0 24 24"><path d="M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2zM3 10h18"/></symbol>
+    <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 21 4 13C-3 5 7 0 12 7c5-7 15-2 8 6zM5 12h4l2-3 2 6 2-3h4"/></symbol>
+    <symbol id="i-screen" viewBox="0 0 24 24"><path d="M3 4h18v13H3z M8 21h8m-4-4v4"/></symbol>
+    <symbol id="i-tablet" viewBox="0 0 24 24"><path d="M5 2h14q2 0 2 2v16q0 2-2 2H5q-2 0-2-2V4q0-2 2-2M11 19h2"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><path d="M7 2h10q2 0 2 2v16q0 2-2 2H7q-2 0-2-2V4q0-2 2-2M11 19h2"/></symbol>
+    <symbol id="i-tv" viewBox="0 0 24 24"><path d="M4 6h16q2 0 2 2v11q0 2-2 2H4q-2 0-2-2V8q0-2 2-2M8 2l4 4 4-4"/></symbol>
+    <symbol id="i-leave" viewBox="0 0 24 24"><path d="M10 3H5q-2 0-2 2v14q0 2 2 2h5M9 12h12m-5-5 5 5-5 5"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M15 3h6v6m0-6L10 14m0-10H5q-2 0-2 2v13q0 2 2 2h13q2 0 2-2v-5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 10a8.4 8.4 0 1 0-1 7m1-13v6h-6"/></symbol>
+    <symbol id="i-net" viewBox="0 0 24 24"><path d="M9 2h6v6H9zM2 16h6v6H2zm14 0h6v6h-6zM5 16v-4h14v4m-7-8v4"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><path d="M10 8h9q2 0 2 2v9q0 2-2 2h-9q-2 0-2-2v-9q0-2 2-2zm-6 8q-1 0-1-2V5q0-2 2-2h9q2 0 2 2"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-disk" viewBox="0 0 24 24"><path d="M2 13l4-10h12l4 10v6q0 2-2 2H4q-2 0-2-2zM2 13h20M6 17h.1m4 0h.1"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><path d="M17 10.5a6.5 6.5 0 1 0-13 0 6.5 6.5 0 1 0 13 0M15.5 15.5 21 21"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M16 4l4 4M4 20l4-1L21 6q1-1-1-3t-3-1L4 15z"/></symbol>
+    <symbol id="i-remove" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M6 6l12 12"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2Q8 5 3 5v6q0 7 9 11 9-4 9-11V5Q16 5 12 2zm-4 9 3 3 5-5"/></symbol>
+    <symbol id="i-devices" viewBox="0 0 24 24"><path d="M8 18H4q-2 0-2-2V5q0-2 2-2h14q2 0 2 2v2M6 21h3m4-11h8q1 0 1 1v10q0 1-1 1h-8q-1 0-1-1V11q0-1 1-1m4 9h.1"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><path d="M3 4h18v6H3zm0 10h18v6H3zM7 7h.1M7 17h.1"/></symbol>
+  </defs></svg>
+{{end}}
+{{define "stats"}}
+      <div class="summary">
+        <section class="panel machine">
+          <img src="/admin/server.svg" alt="">
+          <h2 class="caption"><svg aria-hidden="true"><use href="#i-net"/></svg><span id="addressLabel">服务地址</span></h2>
+          <div class="address line"><strong id="address"></strong><button class="plain" id="copy" aria-label="复制 IP 地址" title="复制 IP 地址"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></div>
+          <div class="metrics">
+            <div><span>系统架构</span><strong id="platform"></strong></div>
+            <div><span>运行时间</span><strong id="uptime"></strong></div>
+          </div>
+          <button class="text" id="more">服务详情 <svg aria-hidden="true"><use href="#i-arrow"/></svg></button>
+        </section>
+        <section class="panel storage">
+          <div class="line"><h2 class="caption"><svg aria-hidden="true"><use href="#i-disk"/></svg>媒体存储</h2><span id="diskStatus" class="badge neutral">检查中</span><button id="health" class="text"><svg aria-hidden="true"><use href="#i-heart"/></svg>硬盘健康</button></div>
+          <div class="storageInfo" hidden>
+            <div class="gauge">
+              <svg viewBox="0 0 120 120" aria-hidden="true">
+                <circle cx="60" cy="60" r="52" stroke-width="10" stroke="var(--track)"/>
+                <circle id="arc" cx="60" cy="60" r="52" stroke-width="10" stroke="var(--accent)" pathLength="100" stroke-dasharray="0 100" transform="rotate(-90 60 60)"/>
+              </svg>
+              <strong id="percent"></strong><span>已使用</span>
+            </div>
+            <dl>
+              <div><dt>总容量</dt><dd id="total"></dd></div>
+              <div><dt>已使用</dt><dd id="used"></dd></div>
+              <div><dt>剩余空间</dt><dd id="free"></dd></div>
+            </dl>
+          </div>
+          <p id="diskHint" role="status">正在检查媒体目录…</p>
+        </section>
+      </div>
+      <div class="summary monitor">
+        <section class="panel hardware">
+          <div class="line"><h2 class="caption"><svg aria-hidden="true"><use href="#i-chip"/></svg>主机状态</h2><span id="sampleTime"></span></div>
+          <div class="meters">
+            <div><div class="line">CPU 使用率<strong id="cpu">采样中</strong></div><progress id="cpuBar" max="100" value="0"></progress></div>
+            <div><div class="line">内存占用<strong id="memory">—</strong></div><progress id="memoryBar" max="100" value="0"></progress></div>
+          </div>
+          <div class="sensors"><span>CPU 温度 <b id="temperature">—</b></span><span>1 分钟负载 <b id="load">—</b></span></div>
+          <p id="power" role="status"></p>
+        </section>
+        <section class="panel traffic">
+          <div class="line"><h2 class="caption"><svg aria-hidden="true"><use href="#i-pulse"/></svg>实时播放</h2><span id="active">—</span></div>
+          <div class="network"><strong id="speed">—</strong><span>Mbps</span><small id="bytes"></small></div>
+          <svg id="graph" viewBox="0 0 348 48" preserveAspectRatio="none" aria-label="近 30 秒每秒发送的媒体数据量" role="img">
+            <defs><linearGradient id="wash" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#3456f7" stop-opacity=".36"/><stop offset="1" stop-color="#3456f7" stop-opacity=".02"/></linearGradient></defs>
+            <path stroke="#cbdcf7" stroke-dasharray="3 6" stroke-width="1" d="M0 6H348M0 25H348M0 45H348"/>
+            <path id="area" fill="url(#wash)" stroke="none"/><path id="curve" stroke="var(--accent)"/>
+          </svg>
+          <p id="viewers"></p>
+          <div class="line tiny"><span>近 30 秒 · 5 秒速率均值</span><button id="explain" class="text">统计说明</button></div>
+        </section>
+      </div>
+{{end}}
+{{define "library"}}
+      <section class="panel catalog">
+        <div class="line">
+          <h2 class="caption"><svg aria-hidden="true"><use href="#i-folder"/></svg>媒体库</h2>
+          <span id="currentDir"></span>
+          <div class="line controls"><button class="outline" id="choose" disabled>管理目录</button><button class="outline" id="scan" disabled>扫描影片</button></div>
+        </div>
+        <div id="sources" class="chips"></div>
+        <p id="missingDirs" hidden></p>
+        <p id="scanInfo" role="status"></p>
+        <div id="breakdown" hidden>
+          <div><h3 id="groupTitle">按共享目录</h3><div id="folderStats"></div></div>
+          <div><h3>按文件格式</h3><div id="formatStats"></div></div>
+        </div>
+      </section>
+{{end}}
+{{define "devices"}}
+      <section class="panel devices">
+        <div class="line tableBar">
+          <h2>已配对设备</h2><span id="count"></span>
+          <label class="search"><svg aria-hidden="true"><use href="#i-search"/></svg><input id="query" type="search" autocomplete="off" placeholder="搜索设备" aria-label="搜索设备"></label>
+        </div>
+        <div class="tableHead row"><span>设备名称</span><span>编号</span><span>配对时间</span><span title="本次服务启动后的最近一次授权请求">最近访问</span><span>操作</span></div>
+        <div id="rows"></div>
+        <div id="empty" hidden><svg aria-hidden="true"><use href="#i-devices"/></svg><h3></h3><p></p></div>
+      </section>
+{{end}}
+{{define "dialogs"}}
+  <template id="deviceRow">
+    <div class="row device">
+      <div class="identity"><span class="tile"><svg aria-hidden="true"><use href="#i-screen"/></svg></span><strong></strong></div>
+      <span class="number"></span><time></time><span class="seen"></span>
+      <div class="actions"><button class="plain rename"><svg aria-hidden="true"><use href="#i-edit"/></svg>重命名</button><button class="plain revoke"><svg aria-hidden="true"><use href="#i-remove"/></svg>撤销</button></div>
+    </div>
+  </template>
+  <dialog aria-labelledby="modalTitle">
+    <div class="line"><h2 id="modalTitle"></h2><button id="close" aria-label="关闭" class="plain"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <section id="pair" hidden>
+      <p>在播放设备上输入 IP 地址 <strong id="target"></strong> 和下方六位配对码。每次生成新码都会使旧码失效。</p>
+      <output id="pairCode"></output>
+      <p id="countdown"></p>
+      <div class="buttons"><button id="cancel" class="outline">作废配对码</button><button id="renew" class="primary">重新生成</button></div>
+    </section>
+    <section id="local" hidden><p>当前仅允许本机访问。使用 <code>-lan</code> 加服务器的私网 IPv4 地址重启服务后，即可添加播放设备。</p></section>
+    <section id="details" hidden><dl></dl></section>
+    <section id="aboutLive" hidden><p>最近 15 秒内取过视频数据或成功上报进度的设备计为活跃。本机访问合并为一台。预缓冲、暂停和网络延迟可能使数量与实际播放不同。</p><p>速率只统计 LitePlay 成功发送的原片与 HLS 视频分片。图表按秒显示发送量，数字为近 5 秒平均值。</p></section>
+    <section id="smart" hidden>
+      <p id="smartHint">只读检查媒体盘的 SMART 状态。部分 USB 硬盘可能被唤醒，检查只在点击时运行。</p>
+      <dl id="smartValues"></dl>
+      <div class="buttons"><button class="primary" id="checkSmart">检查硬盘</button></div>
+    </section>
+    <section id="picker" hidden>
+      <p>勾选要共享的文件夹，点击名称进入下一级。扫描包含所有子目录。</p>
+      <div class="line trail"><button class="text" id="rootDir">媒体根目录</button><strong id="candidate"></strong><button class="outline" id="parent">上一级</button></div>
+      <div id="directories"></div>
+      <div class="line selection"><strong id="selectedCount"></strong><button class="text" id="clearDirs">清空选择</button></div>
+      <div id="chosen" class="chips"></div>
+      <p id="scopeNote"></p>
+      <div class="buttons"><button class="outline" id="cancelDirs">取消</button><button class="primary" id="selectDir">保存并扫描</button></div>
+    </section>
+    <form id="modify" hidden>
+      <p id="prompt"></p>
+      <input id="newName" aria-label="新设备名称" required>
+      <div class="buttons"><button type="button" class="outline" id="back">取消</button><button class="primary" id="confirm">保存</button></div>
+    </form>
+    <p role="alert" class="error" hidden></p>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+{{end}}

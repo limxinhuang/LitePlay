@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -42,6 +43,19 @@ func testLinkDirectory(t *testing.T, makeLink func(string, string) error) {
 	check(t, os.Rename(original, original+"-safe"))
 	check(t, makeLink(outside, original))
 	defer os.Remove(original)
+	selectResponse := httptest.NewRecorder()
+	s.selectFolder(selectResponse, t.Context(), "子目录")
+	if selectResponse.Code != 404 {
+		t.Fatal("linked directory selected")
+	}
+	selectResponse = httptest.NewRecorder()
+	s.selectSources(selectResponse, t.Context(), []string{"子目录"})
+	if selectResponse.Code != 404 {
+		t.Fatal("linked source accepted")
+	}
+	if scan := s.countVideos(t.Context(), singleScope(".")); scan.Count != 2 {
+		t.Fatal("scan followed a link")
+	}
 	for _, entry := range folders(t, s, "") {
 		if entry.Name == "子目录" {
 			t.Fatal("linked directory listed")

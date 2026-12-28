@@ -1,5 +1,7 @@
 # 开发交接
-M1 至 M4 代码已交付。M3 Android 手机、电视及 M4 iPad Safari 的实机验收由用户后续进行。默认只监听本机。下一个开发里程碑为 M5。
+最新进度见文末 M19。Android 0.8.3 将 0.8.2 的分段缓存用于家庭加密直连，沿用服务端 1601，待实机验证。见[家庭直连和远程原片缓冲](docs/RELAY.md)。
+
+M1 至 M4 代码已交付。用户已用上一阶段家庭测试包在 2015 年 MacBook Air（macOS 12.x）和手机上验证样本播放、进度拖动及断点续播。M5 已实现 macOS 客户端工程、Intel Mac 服务端部署示例、外接盘重连和稳定性测试。默认只监听本机。Mac 原生构建、真实挂载、登录启动及整夜运行仍待验收，见 [Mac 指南](docs/MACOS.md)。电视旧版已安装并配对，用户反馈进入媒体库后方向键无响应。Android 0.5.1 已调整电视目录焦点，待电视复测。用户确认手机亮度和进度拖动正常。0.5.2 已将手机右侧纵滑改为直接调节系统媒体音量。用户反馈播放过程中会自动息屏，0.5.3 已启用 Android 播放亮屏，待实机复测。iPad Safari 尚待实测反馈。
 
 项目启动时已准备规格和测试要求，尚无应用代码。电视疑似雷鸟鹏系列，影片暂按 1080p 设计，实际型号、编解码、iPad 型号均待验证。
 每轮追加日期、里程碑、变更、实际执行命令和结果、阻塞、待测设备、下轮第一步。
@@ -140,3 +142,276 @@ HTTP 测试覆盖子目录、未知 ID、越界路径、完整 GET、HEAD、首�
 - Windows 曾短暂占用验收程序，脚本已增加清理重试并复测通过。单独清理旧临时程序和本轮试验目录时，执行策略拒绝删除命令。残余合成样本、临时工具和旧测试程序位于系统临时目录，未纳入仓库。
 - 未用 iPad、Android 手机、电视或 2015 Intel Mac 实机测试。真实 Wi-Fi、Safari 原生 HLS 分片衔接、锁屏恢复、音画同步、DTS 和 PGS、不同 GOP 的长片及机械盘性能均待用户验证。静音轨只验证封装和编码。测试说明见 [实机清单](docs/TESTING.md)。
 - 下一步为 M5，先核对目标 macOS 与工具版本，再准备 macOS 客户端、部署说明及硬盘重连与稳定性测试。本轮未开始 M5。
+
+## 2026-12-25 · 家庭实测反馈
+
+- 用户确认家中 2015 年 MacBook Air 运行 macOS 12.x，具体小版本未记录。使用家庭测试包提供的 65 秒无声样本，手机播放、拖动进度条和断点续播均正常。
+- 本次测试期间，用户未观察到明显发热、风扇加速或卡顿。尚未验证真实高清长片的持续负载、音画同步和高码率跳转表现。
+- 本轮仅更新实测记录，使用 `git diff --check` 检查文档。未修改程序或重新运行自动化测试。
+- 后续可在电视与 iPad Safari 之间验证跨端续播。M5 以 macOS 12.x 为目标运行环境，继续验证外接硬盘重连和长时间运行表现。
+
+## 2026-12-25 · M5 macOS 客户端、服务部署与重连
+
+### 实现
+
+- 在 M4 的基础上加入 Flutter macOS 宿主、播放器原生依赖、本机与配对服务器切换、钥匙串凭据、播放偏好和桌面快捷键。原生目录页收到媒体盘离线响应后每 5 秒重试，读取成功或离开页面后停止。正在播放的连接中断后需重新打开影片。
+- Mac 服务端按已打开的目录检查挂载点，可选 `-volume-uuid` 核对外接卷。离线时保留原有进度。增加双监听器退出处理与用户级 [LaunchAgent 示例](deploy/macos/dev.liteplay.server.plist)。默认只监听回环地址，没有安装服务、设置开机项或更改网络配置。
+- [Mac 部署与验收指南](docs/MACOS.md) 区分目标机和构建机，保留上一版配对和进度的方法见“启动与保留历史”。所有本轮媒体读写验证仅使用临时模拟数据或合成样本。
+
+### 开发机验证
+
+- Windows 10 x64，PowerShell 7.7，Go 1.26.12，Flutter 3.50.4，Dart 3.14.4，FFmpeg 9.0.1。以下命令分别在 server 或 client 目录执行。
+- 服务端运行 `go mod verify`、`gofmt -w .`、`go vet ./...`、设置 `LITEPLAY_BROWSER_TEST=1` 后执行 `go test -count=1 -v ./...`。Windows 共 22 项通过，普通符号链接用例因系统权限跳过，目录联接用例通过。另将 Linux 测试程序交叉编译后在 WSL Ubuntu 执行 `-test.run 'TestSymlinkEscape|TestOffline|TestVolumeGuard|TestGracefulShutdown|TestReconnectSoak'`，5 项通过。WSL 提示用户 systemd 会话启动异常，未影响这些测试。
+- 服务端 `pwsh -NoProfile -File .\verify.ps1` 通过。确认默认绑定回环地址、206 范围读取、重启后 ID 与进度版本不变、源文件哈希不变。
+- 客户端执行 `dart pub get --enforce-lockfile`、`dart format lib test tool`、`flutter analyze --no-pub`、`flutter test --no-pub -r expanded`。修正首次静态分析报告的缺少大括号后分析通过，12 项测试通过，包括模拟原生凭据、连接选择和掉盘重试。
+- 客户端 `pwsh -NoProfile -File .\build-portable.ps1 -DartOnly` 与 `pwsh -NoProfile -File .\verify.ps1` 通过。Windows 播放页实际解码 640×360 H.264 MKV，检查 5 秒保存、拖动、暂停、回退 3 秒续播、进度冲突及合成样本哈希。
+
+### 稳定性与问题记录
+
+- 早期版本用 httptest 运行 8 分钟，完成 1,924 次分段读取、481 次进度写入、49 次模拟重连。最终版本改用正式 HTTP 服务启动及退出逻辑。每轮在临时库中并发四路授权读取和一次进度更新，同时按轮次检查离线、恢复、版本冲突与重启。
+- 首次 5 分钟竞态检测期间也在跑桌面播放验收及 WSL 构建，出现一次 PUT 超过 8 秒，随后清理临时 SQLite 时文件仍被占用。已修复失败路径，等待读取和服务退出后再清理，并记录非取流请求等待响应头的最长时间。超时原因未确定，未提高 8 秒阈值。
+- 设置 `LITEPLAY_SOAK=5m` 和 `CGO_ENABLED=1`，使用 LLVM-MinGW 执行 `go test -p 2 -race -count=1 -timeout 8m -v -run TestReconnectSoak .`。单独复跑通过，未报告竞态。5 分钟内完成 1,204 次 Range 读取、301 次进度写入和 31 次模拟重连。非取流请求等待响应头最长 2.273 秒。每分钟采样均为 20 个协程，首轮和退出后 Go 堆采样为 1,651,320 和 714,120 字节。短测不能证明整夜稳定。
+
+### Mac 构建结果与待验收
+
+- 使用 `CGO_ENABLED=0 GOARCH=amd64`，分别设置 `GOOS=windows` 和 `GOOS=darwin` 执行 `go build -trimpath`。Darwin 另执行 `go test -c -trimpath` 和 `go vet ./...`。Python 检查两份 Mac 程序均为 Mach-O x86_64，最低系统标记为 12.0。用 plistlib 和 XML 解析检查 launchd 样例、应用配置、权限和 Xcode 文件，用 Git Bash `bash -n` 检查两个 Mac 脚本。
+- Windows 上 `flutter build macos` 不可用。使用 `flutter assemble` 指定 `-dTargetPlatform=darwin` 和 `kernel_snapshot_program` 完成 Release 主入口与 Profile 验收入口的 Dart 内核编译。尚未编译 Swift、链接原生播放框架或生成 LitePlay.app。需在有 Flutter、Xcode、CocoaPods 的 Mac 执行 `bash client/build-macos.sh` 和 `bash client/verify-macos.sh /服务端程序绝对路径`。
+- 本地测试包 `%LOCALAPPDATA%\LitePlay\LitePlay-M5-Intel-Mac.zip` 共 7 个文件，包含两个 Intel Mac 程序、说明、部署示例与 SHA-256 清单。使用 Python zipfile 和 hashlib 核验压缩包、文件清单、执行权限及哈希通过。压缩包 SHA-256 为 `11d24868c90dc11472346a49aa2528cad33d628052d0ccd020308efbb04cb838`。
+- 下一步按 [M5 实机清单](docs/TESTING.md) 在 2015 Intel MacBook Air（macOS 12.x）核对确切系统版本、快速检查与 8 小时独立长测。用外接测试盘正常推出重挂三次，检查真实挂载信息、diskutil、plutil、同名错卷和续播。按需手动验证登录启动和 24 小时运行、休眠恢复、温度与内存。另验收原生播放器的 Intel 兼容性、实际解码、音轨字幕、钥匙串、窗口退出及重启恢复。以上均未在本轮实机验证。
+
+## 2026-12-25 · Android 0.5.1+6 电视遥控与手机播放
+
+- 用户确认旧版电视能安装和配对，进入媒体库后方向键无响应。原页面外层与异步出现的子项争用自动焦点，目录依赖默认焦点遍历。改为主动让媒体库接收方向键和确认键，增加选中框、长列表滚动、横向切换、工具栏与离线重连操作，返回按条目 ID 恢复。Android 根据电视模式、Leanback 和触摸能力选择界面，未报告电视模式也可通过方向键启用遥控。
+- 手机新增单击显隐、双击暂停或继续、横屏全屏与返回、左侧调窗口亮度、右侧调播放器音量、横滑预览和松手定位。退出还原窗口亮度，未申请修改系统设置权限。服务端协议与配对存储格式不变。
+- Windows 10 x64、PowerShell 7.7、Flutter 3.50.4、Dart 3.14.4、JDK 17.0.18、Android SDK 36、Gradle 9.5.0。在 client 运行 `dart format lib test`、`flutter test --no-pub -r expanded`，19 项全部通过，其中新增 3 项电视导航与 4 项手机手势测试。修复 3 处缺少大括号后 `flutter analyze --no-pub` 通过。
+- 测试曾复现首次切换遥控模式后漏掉下一次按键，已改为界面更新后重新获取焦点。横滑中断一度误提交跳转，已在指针取消时丢弃预览。两项均已复测通过。组件测试使用模拟播放器及设备通道，尚未接入用户电视和手机。
+- `pwsh -NoProfile -File .\build-android.ps1` 构建成功。Gradle 仍有旧 DSL 和 Kotlin 插件弃用警告。用 `apksigner verify --verbose --print-certs`、`aapt dump badging` 和 `aapt dump xmltree` 核验与 HomeTest-1b052b6 旧版 0.3.0 的包名及签名一致，新版本码 6，v2 签名有效，手机和电视入口均在。首次直接比较 AOT 文件和 APK 内库时因去除调试符号出现差异，分阶段核对合并前后与去符号后入包的 SHA-256，ARM32 和 ARM64 均匹配。
+- 本机 `%LOCALAPPDATA%\LitePlay\apk\LitePlay-android-test.apk` 共 60,494,383 字节，SHA-256 为 `db8feab7d91efea1339ed92b42a7ec7d2ad28e28102c5fb1f3158de8ae2c94b0`。另在临时目录用 FFmpeg 生成 65 秒 640×360 H.264 与 AAC 提示音样本，经 ffprobe、完整解码和 volumedetect 检查。新测试包 `%LOCALAPPDATA%\LitePlay\LitePlay-Android-0.5.1.zip` 包含 APK、样本、中文说明与哈希清单，已用 zipfile 验证。原家庭测试包未改动。
+- 下一步按 [Android 验收清单](docs/TESTING.md) 在电视与手机覆盖安装，检查配对保留、电视冷启动选中框和按键映射、手机实际亮度和声音、横屏系统栏及续播。若电视仍不响应，记录型号、系统、选中框是否出现、方向键及确认键各自表现。
+
+## 2026-12-25 · Android 0.5.2+7 系统媒体音量
+
+- 用户在手机上确认 0.5.1 亮度和进度手势正常，发现右侧音量受系统当前音量限制。旧版修改播放器内部增益。新版每次右侧纵滑都读取 Android 的 STREAM_MUSIC 档位，按起点和滑动距离调节，回读真实档位显示百分比。使用 MODIFY_AUDIO_SETTINGS。退出播放后保留媒体音量，亮度照旧恢复。电视和服务端逻辑未改动。
+- Windows 10 x64、Flutter 3.50.4、Dart 3.14.4、JDK 17、Android SDK 36。在 client 执行 `dart format lib/mobile_player.dart test/client_test.dart`、`flutter test --no-pub -r expanded`、`flutter analyze --no-pub`。22 项通过，静态分析无问题。新增模拟 60% 调至 80%、机身键调节后重新取值、系统限音、异步回调和拒绝写入等检查。
+- `pwsh -NoProfile -File .\build-android.ps1` 成功，仍有 Gradle 弃用警告。经 apksigner、aapt 和归档哈希检查，包名、证书与 0.5.1 一致，版本码 7，音量权限、手机和电视入口、ARM32 及 ARM64 库均已核对。APK 共 60,494,423 字节，SHA-256 为 `7a4d916def7824185a2af90cca68b6f8588921ff357d2b0000fc429f120342d1`。新版测试包 `%LOCALAPPDATA%\LitePlay\LitePlay-Android-0.5.2.zip` 复用合成有声样本，已核验压缩包。
+- 尚未在手机实际调节音量。下一步用有声样本核对机身键和滑动能否互相接续，分别验证外放、耳机、系统限音及退出后音量保留。
+
+## 2026-12-25 · Android 0.5.3+8 播放防息屏
+
+- 用户在手机上播放 0.5.2 时遇到自动息屏。原视频组件显式关闭 wakelock。现已在 Android 手机与电视共用的 Video 组件中启用，由播放状态控制当前窗口的亮屏标志，普通播放和全屏使用相同逻辑。暂停、播放结束、后台暂停和销毁组件时释放，不更改系统休眠时间。桌面端和服务端保持原样。
+- Windows 10 x64、Flutter 3.50.4、Dart 3.14.4、JDK 17、Android SDK 36。在 client 执行 `dart pub get --offline`、`dart format lib/engine.dart test/screen_awake_test.dart`、`flutter test --no-pub -r expanded test/screen_awake_test.dart`、`flutter analyze --no-pub` 和 `flutter test --no-pub -r expanded`。新增 4 个测试用例（含桌面平台变体），共 26 项通过，静态分析无问题。沿用原有 wakelock_plus 与平台接口版本，显式列为测试依赖。真实 Video 组件配合模拟播放事件与亮屏接口，验证播放、模拟 3 分钟缓冲、暂停、结束、后台、恢复播放及退出操作。
+- `pwsh -NoProfile -File .\build-android.ps1` 成功，Gradle 仍有旧接口弃用警告。首次临时核验命令有 PowerShell 语法错误，修正后通过。经 apksigner、aapt、DEX 与原生库检查，0.5.3 的版本码为 8，包名和签名与 0.5.2 一致，APK 包含 WakelockPlusPlugin 及 ARM32 和 ARM64 程序。已复制至开发机 `%USERPROFILE%\tmp\LitePlay-Android-0.5.3.apk`，60,494,423 字节，复制前后 SHA-256 均为 `7e197aa393b3b724768873504e9f6badb0a70779dded7332012d1e78d39d6891`。
+- 未确认手机端 Syncthing 接收或实机亮屏效果。按 [Android 验收步骤](docs/TESTING.md) 在普通播放和全屏状态下不触摸手机，等待超过系统休眠时长。再暂停并等待自动息屏，检查返回目录、切后台、手动锁屏和播放结束。
+
+## 2026-12-25 · M5 后续评估 · 树莓派 4B
+
+- Windows amd64、PowerShell、Go 1.26.12。在 server 目录设置 `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 GOPROXY=off`，执行 `go build -mod=readonly -trimpath -o $out .`、`go version -m $out`、`go vet -mod=readonly ./...`，均通过。临时程序为 linux/arm64、GOARM64=v8.0，包含 modernc.org/sqlite v1.64.0。未改服务端、客户端或系统配置。
+- 尚未在树莓派运行。Linux 不能传 macOS 专用的 `-volume-uuid`，媒体根路径变化会影响原库续播。下一步在 64 位系统用临时库和合成样本验证手机、电视的 1080p 原画取流、拖动和续播，检查机械盘供电和重新挂载。另测 FFmpeg 与 ffprobe 的 fd 协议、Safari 长片起播和分片耗时。
+
+## 2026-12-25 · M6 树莓派 4B 服务端测试包
+
+- Linux 现支持 `-volume-uuid`，按已打开的目录和 udev 块设备号核对身份。卷不符时按离线响应，已知进度仍可读写。目录和视频打开阶段的 EIO、ENODEV、ENXIO 返回 503。显式使用 `-lan 私网IPv4 -control` 后，可由同一 Linux 用户运行 `liteplay ctl pair`、`devices`、`revoke 编号`。默认仅回环，未在真实局域网监听。只提供 [systemd 模板](deploy/linux/liteplay.service)，未安装服务或改动挂载和网络配置。
+- 各平台的 HLS 分片时间边界可复用独立数据目录内的 SQLite 索引。缓存随媒体记录替换而删除，视频分片仍只在内存。未修改客户端、自动迁移旧记录或读取用户片源。媒体库根路径变化需重新配对，Mac 记录暂不自动映射。
+- Windows amd64、PowerShell 7.7、Go 1.26.12、FFmpeg / ffprobe、Node、Playwright 1.62.1。在 server 执行 `gofmt -l .`、`go mod verify`、`go vet ./...`、`go test -count=1 -v ./...` 和 `pwsh -NoProfile -File .\verify.ps1`。格式、依赖、静态检查和回环启动、206、重启续播与样本校验通过。普通测试 22 项通过，跳过浏览器和普通符号链接。另配置 LLVM-MinGW、CGO、NODE_PATH、LITEPLAY_BROWSER_TEST=1 后运行 `go test -p 2 -race -count=1 -v ./...`，23 项通过，无竞态报告，普通符号链接因 Windows 权限跳过。覆盖实际 Chrome 配对、合成 H.264/HEVC 分片逐帧核对、索引写入、重启复用及替换失效。
+- 设置 `CGO_ENABLED=0 GOPROXY=off`，按目标平台执行 `go build -trimpath`（linux/arm64、linux/amd64、darwin/amd64）、`go test -c -trimpath`（两个 Linux 架构）和 `go vet ./...`（linux/arm64、darwin/amd64），均通过。用 `go version -m` 核对两份 ARM64 文件。Mac 未实机运行。
+- WSL Ubuntu x86_64 执行 `./linux.test -test.v`，23 项通过，因缺少 FFmpeg 跳过 3 项，浏览器未启用跳过 1 项。含符号链接、模拟设备号不匹配、失联、重连、Unix 套接字配对及撤销、短测 40 次范围请求与 10 次进度写入。WSL 报用户 systemd 会话启动失败，首次在 Windows 挂载目录验证单元时提示文件权限过宽。将模板副本替换为临时程序路径和测试 UUID 后按 0644 放在 Linux 临时目录，`systemd-analyze verify` 通过。未验证实际开机启动。
+- 用 `ffmpeg` 生成 40 秒无声 1920×1080 H.264 测试图，`ffprobe` 和 `ffmpeg -xerror` 完整解码检查通过。在 WSL 运行临时 `python3 smoke.py`，三次启动本机 Linux 服务，验证合成样本完整 GET 和尾部 206、错误 UUID 返回 503、重启 ID 不变、17000/40000 毫秒进度恢复、SIGTERM 正常退出及 SHA-256 不变。测试均在临时目录。
+- 开发机 `%LOCALAPPDATA%\LitePlay\LitePlay-M6-Pi4-arm64.tar.gz`，35,961,821 字节，SHA-256 为 `aa8011f5a494a8ffc9df778868b59f3d797f679edcad6fb6ce131d8404407745`。用 Python tarfile 和 hashlib 核对文件清单、ELF 架构、执行权限和各文件哈希均通过。
+- 下一步按 [树莓派指南](docs/RASPBERRY_PI.md) 在 64 位树莓派上先用包内合成样本测试，再核实东芝硬盘文件系统、USB 供电、只读挂载、唤醒、重挂后文件标识与续播。FUSE 挂载可能不匹配，exFAT 重挂后文件标识可能变化。树莓派实际播放、长测、Safari 首次起播和索引复用耗时仍待测。
+
+## 2026-12-26 · M7 网页管理中心
+
+- 新增内置 `/admin/` 管理页，前台输入 `admin` 或通过 Linux 同用户 `./liteplay ctl admin` 获取八位管理码。回环管理也要登录。与设备配对各自限次和过期，单管理员会话最长 24 小时，退出、再次登录或服务重启后失效。支持查看地址、运行时间、工具与媒体卷容量，配对、作废、搜索、重命名与确认撤销。只在进入和手动刷新时检查卷，不扫描媒体。最近访问只保存在进程内存。原生客户端、默认回环绑定及数据库结构不变。
+- Windows amd64、PowerShell 7.7、Go 1.26.12、Node 24.13、Playwright 1.62.1。server 内执行 `gofmt -l .`、`node --check web/admin/admin.js`、`node --check verify-admin.cjs`、`go vet ./...`、`go mod verify`、`pwsh -NoProfile -File .\verify.ps1` 通过。配置 LLVM-MinGW、CGO、NODE_PATH 和 `LITEPLAY_BROWSER_TEST=1` 后执行 `go test -p 2 -race -count=1 -v ./...`，25 项通过，普通符号链接因 Windows 权限跳过，无竞态报告。设置 `LITEPLAY_ADMIN_WEBKIT=1` 后另跑 `go test -count=1 -run TestAdminBrowser -v .` 通过。
+- 首次测试的模拟请求 Host 与测试服务器不符，且提取管理码时包含中文标点，修正测试后通过。Windows WebKit 首次导航超出测试的 8 秒限制，单独设定浏览器导航等待时间后复测通过。Chrome、WebKit 均验证管理登录与刷新、320 至 900 像素页面宽度、配对、改名、撤销确认与取消、登出。额外用 Python 临时目录启动实际 Windows 程序，通过 stdin 获取管理码，验证回环登录、空库、媒体目录离线及退出。未访问用户影片或更改系统配置。
+- 设置 `CGO_ENABLED=0 GOPROXY=off`，执行 `go build -trimpath`（windows/amd64、darwin/amd64、linux/arm64）、`go test -c -trimpath`（linux/amd64、linux/arm64）、`go vet ./...`（darwin/amd64、linux/arm64）和 `go version -m`，均通过。WSL Ubuntu x86_64 执行 `./linux.test -test.v`，24 项通过，缺少 FFmpeg 跳过 3 项，未启用浏览器跳过 2 项。WSL 仍提示 systemd 用户会话未启动，直接运行的用例含本机 ctl admin 和管理权限隔离。
+- 新包 `%LOCALAPPDATA%\LitePlay\LitePlay-M7-Pi4-arm64.tar.gz` 共 36,030,354 字节，SHA-256 为 `d7d10ecbb3e970df2da662d572d4a81f01ef09ef86d15703f3de9c7890670d7b`。Python 核对原 M6 归档后只复用合成样本，验证新包内 ARM64 ELF、嵌入页面、权限和清单。Windows 与 Intel Mac 程序和测试截图在 `%LOCALAPPDATA%\LitePlay\M7`，旧版本未覆盖。
+- 下一步按 [M7 验收](docs/TESTING.md) 在树莓派和手机浏览器实测 Wi-Fi、管理码登录、配对与复制地址、外接盘容量及重新挂载。尚未验证实机供电、Mac 运行、Safari 真机或系统服务启动。
+
+## 2026-12-26 · M8 监控与媒体库管理
+
+- 在原管理中心加入主机和播放监控。可见页面每 3 秒采样，Linux 支持内存、CPU、温度、1 分钟负载和树莓派欠压降频位，Windows 提供 CPU 和内存，macOS 暂无主机数据。活跃数按 15 秒内取流或上报进度的设备估算，速率按 5 秒平均，图表显示 30 秒视频发送量。只在内存中记录设备编号、时间和字节数。
+- 新增手动 SMART 查询和 Linux 本机 `smart-snapshot` 命令。网页服务不提权，要求媒体卷 UUID 和挂载一致。仅返回摘要，读取不到时区分缺工具、权限和设备支持等情况。手动统计可取消，按一级目录和扩展名分类。SQLite 新增 library_scope，保留配对和已有进度，切换后旧范围 ID 的取流、进度、播放计划与继续观看受限。选中目录失效时不自动放宽范围。未修改原生客户端。
+- Windows amd64、PowerShell 7.7、Go 1.26.12、Node 24.13、Playwright 1.62.1、LLVM-MinGW。在 server 执行 `gofmt -l .`、`node --check`（admin.js、monitor.js、verify-admin.cjs）、`go vet ./...`、`go mod verify`、`pwsh -NoProfile -File .\verify.ps1` 通过。启用 CGO 和 `LITEPLAY_BROWSER_TEST=1` 后执行 `go test -p 2 -race -count=1 -v ./...`，28 项通过，普通符号链接因权限跳过 1 项，无竞态报告。另设置 `LITEPLAY_ADMIN_WEBKIT=1` 运行 `go test -count=1 -run TestAdminBrowser -v .` 通过。
+- Chrome 一次在等待目录切换时超时。测试改为先确认候选目录，再断言保存响应 204 和页面回显，`go test -count=2 -run TestAdminBrowser -v .` 连续两次通过。Chrome 和 Windows WebKit 均覆盖管理登录、目录切换、分类统计、临时视频真实取流、活跃设备、速率、320 至 900 像素布局、配对与撤销。
+- `CGO_ENABLED=0 GOPROXY=off` 执行 `go build -trimpath`（windows/amd64、darwin/amd64、linux/arm64、linux/amd64）、`go test -c -trimpath`（linux/arm64、linux/amd64）、`go vet ./...`（linux/arm64、darwin/amd64）和 `go version -m` 通过。WSL Ubuntu x86_64 运行 `./linux.test -test.v`，29 项通过，缺 FFmpeg 跳过 3 项，未启用浏览器跳过 2 项。WSL 提示 systemd 用户会话启动失败，未测试系统服务。Linux 监控测试覆盖 /proc 数据、模拟供电标记和 SMART JSON，未读真实硬盘。
+- 新整包 `%LOCALAPPDATA%\LitePlay\LitePlay-M8-Pi4-arm64.tar.gz` 大小 36,215,983 字节，SHA-256 为 `d214f0b9561e93a6a45e4fdb7d2899bd093e7ca8881010506d41f7e81fc376fa`。Python tarfile 和 hashlib 校验 M7 包后仅复用合成样本，检查新包 ARM64 ELF、内嵌管理资源、执行权限和文件清单。Windows、Intel Mac 程序与预览图在 `%LOCALAPPDATA%\LitePlay\M8`。旧包保留。
+- WSL 下用临时脚本 `python3 sm8.py` 解包，`sha256sum -c SHA256SUMS` 全部通过。用同源码 Linux amd64 程序两次启动临时回环服务，验证管理码登录、未指定卷时 SMART 提示、主机数据、目录保存和重启恢复、影片统计、样本完整取流和字节数一致。
+- 下一步按 [M8 验收](docs/TESTING.md) 在 64 位树莓派 4B 上先试合成样本，再测 Wi-Fi 并发、供电和 USB 日志、只读挂载、东芝硬盘 SMART 透传及快照、休眠唤醒和持续播放。ARM64 实机、手机和电视、iPad Safari、Intel Mac 及开机启动均未在本轮验证。
+
+## 2026-12-26 · M9 多目录管理与递归扫描
+
+- 管理中心新增跨层级勾选、移除、清空、保存并扫描。允许选择 `-media` 下任意多个子目录，同名入口以相对路径区分，父子重复选择保留最后一项。播放器首页仅列已选入口，旧 ID 的目录、取流和进度请求按范围过滤，部分离线可继续使用其余目录。停止共享后空库重启不回退。新增 SQLite library_sources，保留 M8 单目录与原库配对、进度。改变启动媒体根会更换库身份。
+- 新增 `-shared-only`，树莓派模板启用该参数，新库初始不共享内容且禁止选择整个根。扫描仅访问已选目录和子目录，网页保存后触发一次，支持手动停止和重扫。未修改设备端应用、系统服务、路由器或防火墙。
+- Windows amd64、PowerShell 7.7、Go 1.26.12、Node 24.13、Playwright 1.62.1、LLVM-MinGW。首次编译因 library.go 仍引用 sql.DB 而缺少 database/sql 导入失败，恢复后定向回归 8 项通过。server 下执行 `gofmt -l .`、`node --check`（admin.js、monitor.js、verify-admin.cjs）、`go vet ./...`、`go mod verify`、`pwsh -NoProfile -File .\verify.ps1` 均通过。启用 CGO、`LITEPLAY_BROWSER_TEST=1`，执行 `go test -p 2 -race -count=1 -v ./...`，29 项通过，无竞态报告，普通符号链接因权限跳过 1 项。另用 `LITEPLAY_ADMIN_WEBKIT=1 go test -count=1 -run TestAdminBrowser -v .` 验证 WebKit 通过。Chrome 与 Windows WebKit 均覆盖多目录选择、扫描、刷新、移除、取消、实际取流和窄屏布局。
+- 设 `CGO_ENABLED=0 GOPROXY=off` 执行 `go build -trimpath`（windows/amd64、darwin/amd64、linux/arm64、linux/amd64）、`go test -c -trimpath`（linux/arm64、linux/amd64）、`go vet ./...`（linux/arm64、darwin/amd64）和 `go version -m` 均通过。WSL Ubuntu x86_64 执行 `./linux.test -test.v`，30 项通过。缺 FFmpeg 跳过 3 项，浏览器未启用跳过 2 项。WSL 仍提示 systemd 用户会话启动失败，未验证开机启动。
+- 新包 `%LOCALAPPDATA%\LitePlay\LitePlay-M9-Pi4-arm64.tar.gz` 大小 36,242,452 字节，SHA-256 为 `67c85d96fb6afbc27763895f139e668aa9043065d1844e244cc77d73b56b3029`。Python 核验上版归档后仅复用合成样本，检查 ARM64 ELF、内嵌页面、执行权限及校验清单。WSL 临时目录执行 `python3 sm9.py`，`sha256sum -c SHA256SUMS` 通过，使用同源码 Linux amd64 服务验证空库、两个跨层级入口、统计数量与大小、重启、完整样片取流和停止共享。预览图和桌面程序在 `%LOCALAPPDATA%\LitePlay\M9`。
+- 下一步按 [M9 验收](docs/TESTING.md) 在树莓派用临时样本库和手机、电视验证目录增删、实际播放、续播，再测 Wi-Fi、硬盘挂载与唤醒、USB 供电、SMART 和长时间运行。ARM64 实机未运行，未访问用户片源。
+
+## 2026-12-26 · M9 单文件启动
+
+- 新增 `deploy/linux/liteplay.sh` 和 `deploy/linux/build-launcher.py`。单文件内置 M9 Linux ARM64 程序，普通用户运行时校验、释放到个人目录、识别私网地址和已挂载 USB 分区、记住选择，启用 `-shared-only -volume-uuid -lan -control`，后台启动并显示一次性管理码。支持 status、admin、restart、stop 和 disk。未修改系统服务、网络配置、真实媒体盘或现有 M9 包。
+- Windows amd64、PowerShell 7.7、Go 1.26.12、Python，执行 `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath`、`python deploy/linux/build-launcher.py`、`Get-FileHash`。发行文件 `%LOCALAPPDATA%\LitePlay\liteplay.sh`，11,714,010 字节，SHA-256 为 `79b1704fcb08dc8bde57d5682fd37fe3fffc7e4492dba9b4947c2a1236355b1b`。Python 解码后与已校验 M9 归档中的服务端逐字节一致。
+- WSL Ubuntu x86_64、Python 3.12.3 执行临时 `python3 check.py`，包括 `bash -n liteplay.sh`、`bash liteplay.sh help`、LF 与内嵌校验。使用临时 HOME、模拟 ip、lsblk 和设备号，Go `go build -overlay` 构建仅绑定回环的 amd64 测试程序。验证无网提示、排除系统盘、带空格中文目录、后台启动、重新获取管理码、重复启动不新增进程、状态、重启、停止、错盘拒绝、多盘选择、过期 PID 和样本不变，全部通过。WSL 仍提示用户 systemd 会话启动失败，不影响本次测试。
+- 下一步在 64 位树莓派上验证移动硬盘自动识别、手机登录和目录选择、关闭 SSH 后运行、重启后复用磁盘及停止命令。尚未在 ARM64 硬件或真实 USB 设备上运行脚本。
+
+## 2026-12-26 · M9 可选 Samba 共享
+
+- 发布独立的 `%LOCALAPPDATA%\LitePlay\setup-samba.sh`，15,329 字节，SHA-256 为 `9ec543cad5dc348af8caf4974dee085048bd493ba671cac4c32f7f6e7e006474`。原启动脚本校验值未变。首次配置要求原 USB NTFS3 分区已只读挂载在 `/mnt/liteplay-media`。按 UUID 记住目标，操作前要求终端确认，安装 Samba 须另行输入 INSTALL。专用账户使用独立密码，仅共享 Media，要求加密与家庭网段。为播放器保留原路径的只读绑定挂载。提供 status、password、stop。脚本不修改 fstab、系统服务单元、防火墙和路由器。
+- Windows amd64、PowerShell 7.7、WSL Ubuntu 24.04 x86_64、Python 3.12.3。执行 `bash -n deploy/linux/setup-samba.sh` 和 `python3 -I deploy/linux/test-samba.py -v`，7 项通过。使用临时目录模拟挂载忙、拒绝写入、只读恢复、重复运行、链接拒绝、配置冲突与首启后错盘处理。未执行特权操作。
+- WSL 提示 systemd 用户会话失败。测试辅助脚本初次因换行符失败，换为 LF。Ubuntu 更新源缓存版本下载返回 404，改用 apt-cache 列出的 noble 仓库原始版本，执行 `apt-get download` 和 `dpkg-deb --extract`，未安装软件包。独立检查首次因 WSL 临时目录或系统 Samba 运行目录缺失失败，改为在同一会话内使用临时 state、cache、lock、pid 目录。使用实际 `testparm 4.19.5` 和临时 Ubuntu 默认配置验证生成的 Media 段、账号、路径、读写、拒绝访客、网段、加密、备份和重复运行均通过。
+- 下一步在树莓派实际确认 Samba 软件安装、NTFS3 双挂载权限、终端密码设置、Windows 认证复制小样本及 LitePlay 播放、重启后恢复和停止共享。未连接或修改真实树莓派及硬盘，未验证实机读写。
+
+## 2026-12-26 · M10 指定媒体盘整盘版
+
+- 服务端新增 `-whole-volume`，要求卷 UUID，与 `-shared-only` 互斥。本次启动按整盘范围展示根视频与全部子目录，保留原 SQLite 目录选择、配对和进度。后台自动扫描一次，允许停止和重扫。排除常见回收站、系统元数据目录、链接和其他设备挂载。管理页隐藏目录选择，旧选择 API 拒绝修改。未修改客户端或硬盘挂载策略。
+- 使用 `python deploy/linux/build-launcher.py` 和 `--whole-uuid`、`--samba-output` 在项目外生成东芝盘专用版本。开发机 `%LOCALAPPDATA%\LitePlay\M10\liteplay.sh` 11,719,989 字节，SHA-256 为 `4c4f561ddb3c529680bf173d31eeaccc6530fb34592a0efa10193fda86c2a9d1`。`setup-samba.sh` 15,951 字节，SHA-256 为 `8aa66e535805e95855106eb688fd9e437e85ccc9ec596d907f95c9a9634b82a5`。Samba 需输入 WHOLE 明确授权后，Media 共享才改为根路径，允许专用账户读写及删除。原版独立保留。
+- Windows amd64、Go 1.26.12、PowerShell 7.7、LLVM-MinGW、Playwright Chrome。执行 `go test -p 2 -race -count=1 -v ./...`，30 项通过，Windows 普通符号链接权限不足跳过 1 项。新增整盘浏览器用例后运行 `go test -run "TestWholeVolume|TestAdminBrowser" -count=1 -v .`，3 项通过，含登录、自动统计、隐藏选择按钮、重扫和 390 像素宽页面。执行 `gofmt -l .`、`node --check`、`go vet ./...`、`go mod verify`、`pwsh -NoProfile -File .\verify.ps1` 通过。Linux arm64 交叉构建、vet 和 `go version -m` 通过。
+- WSL Ubuntu x86_64 执行 `./linux.test -test.v`，31 项通过，FFmpeg 缺失跳过 3 项，浏览器未启用跳过 3 项。初次并行验证出现临时服务启动和软件包清单失败，单独重试发现 restart 调用缺少参数，修复并重新打包。临时 `python3 check.py` 使用回环地址、临时库和模拟设备，验证两份脚本语法、ARM64 内嵌文件一致性、启动扫描、实际管理 API、根视频和嵌套目录、回收站排除、错盘拒绝、重启和停止。WSL 仍提示用户 systemd 会话失败。
+- `python3 -I deploy/linux/test-samba.py -v` 8 项通过。临时提取的 Ubuntu Samba 4.19.5 `testparm` 验证旧共享切换整盘、重复配置、专用账号、禁访客与加密通过。未操作用户硬盘、系统服务或网络。下一步实机确认 ARM64 服务重启、原进度和配对、扫描耗时、Windows 断开旧连接后重连、实际 NTFS3 权限及取流。
+
+## 2026-12-26 · M11 通用选盘与亮色界面
+
+### 交付
+
+- 启动器和 Samba 打包均已移除编译时的硬盘 UUID。普通用户启动时识别已挂载的 USB 数据分区，单盘自动选，多盘按编号选择。首次成功启动后将 UUID、挂载点和 scan_mode 存入本机 `~/.config/liteplay/config.json`，文件权限 0600。默认 full，手动改为 selected 可恢复目录选择。不自动挂载，缺盘拒绝切换，停服后使用 disk 选盘。旧 disk.json 在原卷原路径沿用原库，新卷通过 `-volume-library` 独立保存索引、授权和进度。Samba 独立核对 NTFS3 目标，增加 media 与 disk 操作，整盘可写要求单独确认。
+- 管理中心、网页播放器和 Flutter 采用统一亮色，更新品牌、主机插画、状态卡、配对表单、续播卡片、焦点与播放控件。客户端 0.6.0+9。测试渲染和浏览器预览在电脑用户目录的 `tmp/LitePlay-M11-preview`。
+- 电脑用户目录 `tmp/LitePlay-M11` 和 Android 的 `Download/LitePlay-M11` 包含 Linux ARM64 单文件 liteplay.sh、setup-samba.sh、LitePlay-0.6.0-android.apk、README.txt 和 SHA256SUMS。执行 `adb push` 后逐个用 `adb shell sha256sum` 与 `Get-FileHash` 比对，5 个文件一致。未安装 APK，未操作树莓派、实际媒体盘、路由器或系统服务。
+
+### 实际验证
+
+- Windows amd64、PowerShell 7.7、Go 1.26.12、LLVM-MinGW、Playwright 1.62.1。启用 LITEPLAY_BROWSER_TEST 后运行 `go test -p 2 -race -count=1 -v ./...`，32 项通过，Windows 符号链接权限不足跳过 1 项。运行 `go vet ./...`、`go mod verify`、`pwsh -NoProfile -File .\verify.ps1`、`node verify-web.cjs`、`git diff --check` 通过。Chrome 复测配对及 320/390/820 宽度、同路径换盘隔离通过。WebKit 首次与 WSL 并行出现超时，独立重跑 TestAdminBrowser 和 TestWholeVolumeBrowser 均通过。
+- `CGO_ENABLED=0 go build -trimpath` 及 vet 完成 Linux arm64 和 Darwin amd64 交叉验证。用 `python deploy/linux/build-launcher.py <程序> <输出> --samba-output <共享脚本>` 打包。Ubuntu WSL amd64 执行 `./linux.test -test.v`，32 项通过，FFmpeg 缺失及未启用浏览器各跳过 3 项。WSL 提示用户 systemd 会话启动失败，测试命令正常退出。
+- Windows Python 缺少 fcntl，改用 WSL Python 3.12.3 执行 `python3 -I deploy/linux/test-samba.py -v`，修正 Bash 入口未接收 media 和 disk 后 9 项通过。临时 `python3 check.py` 在回环地址、临时数据和模拟块设备上验证启动、状态、停止、旧配置迁移、换盘、错盘拒绝、重启预检、目录模式、文件权限及源文件不变。验证发行脚本 LF、bash -n、ARM64 内嵌程序及摘要一致。测试替身未用于发行。
+- Flutter 3.50.4、Dart 3.14.4、JDK 17、Android SDK 36。新增的 320 像素深色系统偏好测试首次发现配对标题溢出 28 像素，调整标题自适应后 `flutter analyze --no-pub`、`flutter test --no-pub -r expanded` 通过，27 项通过。用临时 Flutter 测试和模拟数据渲染配对及媒体库页面。`pwsh -NoProfile -File .\build-android.ps1` 重打包，aapt、apksigner 和两种 ARM 架构产物核对通过，签名与上版一致。Gradle 报告弃用提示，包仅面向 ARM。
+
+### 实机待测和下一步
+
+在原挂载点升级 64 位树莓派，确认原配对、续播、整盘扫描及 NTFS3 权限。安装后验证 Android 真机与电视遥控、亮屏、横竖屏播放及 Wi-Fi 取流，按需验证 Samba 传输。Mac 原生客户端和 iPad Safari 仍待实测。
+
+## 2026-12-26 · M11 Samba 首次运行修复
+
+- 用户截图中首次创建管理目录后调用了不存在的 `Path.chown()`，尚未进入挂载或配置 Samba 的步骤。改用 `os.chown(path, 0, gid, follow_symlinks=False)`，保留已有目录类型、权限与属主校验。
+- WSL Ubuntu、Python 3.12.3。原有测试模拟了目录函数，新增两项测试在旧版均复现第 46 行 AttributeError。修复后首次复测遇到临时目录缺失，改用独立的 `TMPDIR=$(mktemp -d)`，以 WSL root 执行 `bash -n deploy/linux/setup-samba.sh` 和 `python3 -I deploy/linux/test-samba.py -v`，11 项全部通过。真实创建临时目录并设置属主、属组、权限，验证中断重试、链接拒绝和授权失败，挂载与系统命令仍为模拟。WSL 启动曾提示 systemd 用户会话失败。
+- 仅更新电脑 `tmp/LitePlay-M11` 与手机 `Download/LitePlay-M11` 的 setup-samba.sh 和 SHA256SUMS。脚本 16,457 字节，SHA-256 为 `6394cadd88fee35f931a90f17eec78c0d8927dd382796321891add87c73b8405`。用 adb push 同步后，对两端 5 个文件重新校验，全部一致。下一步在树莓派覆盖脚本并用普通用户执行 `bash ~/setup-samba.sh`，实际 NTFS3 挂载及 Samba 读写仍待验证。
+
+## 2026-12-27 · M11 专用媒体盘 EXT4 迁移
+
+- 用户实机日志显示已建 Samba 账户，原 NTFS 卷有 dirty 标记，驱动拒绝写挂载。用户明确不需要旧数据，要求提供复制到树莓派的 EXT4 脚本。新增独立 `format-disk.sh`，只接受 Samba 已登记的单分区 USB NTFS 盘。支持只预检，要求交互核对，卸载前后再次校验。创建新 UUID 并验证只读入口，然后调用 Samba 换绑和播放器选盘。独立启动和共享脚本不含格式化操作。
+- `setup-samba.sh` 支持 NTFS3 和 EXT4。后者要求正确属主和属组，设置组继承和新建文件权限。原播放器脚本不用更换。已交付电脑用户目录 `tmp/LitePlay-EXT4` 及手机 `Download/LitePlay-EXT4`。运行 `adb push`，两份脚本、说明和校验清单逐个用 `adb shell sha256sum`、`Get-FileHash` 核对一致。
+- Windows PowerShell、WSL Ubuntu x86_64、Python 3.12.3、e2fsprogs 1.47.0。临时普通文件试验发现 mkfs 不接受 root_perms，改用 root_owner 和挂载后按目录句柄设置权限。分别执行 `bash -n format-disk.sh`、`bash -n setup-samba.sh`、`python3 -I test-samba.py -v`（14 项通过）、`python3 -I test-format.py -v`（6 项通过）。对 64 MiB 临时文件实际执行 mkfs.ext4，blkid 和 debugfs 核对文件系统、卷标、UUID、属主和属组。模拟块设备和挂载，验证取消、错盘、换盘、已格式化拒绝、挂载验证失败等。WSL 提示用户 systemd 会话启动失败，测试退出码 0。
+- 未对实盘执行操作，未更改系统服务。下一步在树莓派预检登记的分区，用户确认清空后再初始化，实机核对 Samba 写入、多层目录的读取、只读入口、重新配对及重启恢复。
+
+## 2026-12-27 · M12 单文件启动和共享恢复
+
+- 在已配置 Samba 和播放器的机器上只需替换发行版 liteplay.sh，首次 `bash ~/liteplay.sh setup` 选 1，日后 `bash ~/liteplay.sh`。保留仅播放器模式。恢复挂载时由 sudo 验证，核对已有账户、UUID、共享配置及家庭网段。拒绝错盘、变化的配置和已停用的挂载，不自动安装或启停系统服务。设置菜单另有明确授权的首次共享配置。发行包不含格式化脚本。
+- Windows amd64、PowerShell 7、Go 1.26.12。执行 `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath` 和 `python deploy/linux/build-launcher.py`。本次 ARM64 程序哈希与 M11 相同。发行文件 11,749,208 字节，在电脑用户目录 `tmp/LitePlay-M12/liteplay.sh`，经 adb push 同步到手机 `Download/LitePlay-M12/liteplay.sh`，两端 SHA-256 均为 `2d7618b63c766fafdb8270317108f9f6635c4d27baffafc9cbf2e7a873d8e051`。
+- WSL Ubuntu x86_64、Python 3.12.3。运行 `bash -n`、`python3 -I deploy/linux/test-samba.py -v`，17 项通过。临时 `python3 check.py` 验证包内程序和 Samba 源码、无格式化入口、运行中启用联动不换进程、模拟重启恢复、恢复失败不启动、关闭联动、仅共享 Media、停止共享、旧配置迁移、错盘拒绝和换盘。通过模拟硬盘和提权入口、真实回环服务与临时库运行。WSL 提示 root 的 systemd 用户会话启动失败，测试退出码 0。未修改树莓派或实际共享。
+- 下一步在 64 位树莓派验证原有共享启动、sudo 交互、重启挂载、Windows 传输和只读播放。保留手动启动，未配置开机自启。
+
+## 2026-12-27 · M13 一次安装和网页管理
+
+- 发行版 `install-liteplay.sh` 由原普通用户执行，明确输入 INSTALL 后启用 liteplay-host.service。只接替身份匹配的旧进程，按原配置核对 USB 卷、共享账户和网段。缺少 Samba 时安装系统包。管理和播放为两个普通用户进程。HTTPS 8443 首次设置密码，支持选盘、卸载、整盘或目录模式、共享范围与密码、配对、重启播放、签名升级和程序回退。HTTP 8080 播放仍需配对，常驻版局域网管理入口跳转 HTTPS。无格式化入口，不改防火墙或路由器。本次未在用户树莓派上执行安装或修改系统服务。
+- Windows amd64、PowerShell 7、Go 1.26.12，启用 `LITEPLAY_BROWSER_TEST=1`，运行 `go test -p 2 -race -count=1 -v ./...`、`go vet ./...`、`pwsh -NoProfile -File .\verify.ps1`、`go mod verify`。最后一次 34 项通过，1 项因 Windows 符号链接权限跳过，Linux 单独补测通过。中间一次与 WSL 并行运行有 1 项失败，截断摘要未记录具体用例，保留详细日志的单独重跑未复现。Chrome 自签名测试证书产生预期握手提示。已验证首次改密、原设备页往返、注销与窄屏布局，预览在用户目录 `tmp/LitePlay-M13-preview`，为临时数据。
+- `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w"` 及 amd64 构建，`python deploy/linux/build-appliance.py <arm64程序> <临时发行目录> 1301`，Ed25519 密钥存于项目外。首装仅交付 sh，版本 1301 的同版 lpu 用于验签测试。电脑用户目录 `tmp/LitePlay-M13/install-liteplay.sh` 与 adb push 后手机 `Download/LitePlay-M13/install-liteplay.sh` 均为 8,211,059 字节，SHA-256 均为 `3fd1d34119e9e2a1a36225eb80dbce5dca16b5076eb393230ad82913afa50864`。
+- WSL Ubuntu x86_64、Python 3.12.3、OpenSSL 3.0.13。对发行文件执行 `bash -n`，对临时 0644 单元执行 `systemd-analyze verify`。在 deploy/linux 运行 `python3 -I -B test-samba.py` 17 项、`LITEPLAY_DIST=<临时发行目录> python3 -I -B test-host.py -v` 6 项通过。含模拟安装与迁移、错盘和重复卷拒绝、挂载与共享范围切换、密码、签名篡改拒绝和试启动失败回退。首次模拟未补齐只读视图，完善模拟后通过。复查时修复整盘模式可能误用 Media 目录的问题并增加真实目标路径断言。WSL 曾提示 root 用户 systemd 会话失败，最终测试命令退出码 0。
+- Linux amd64 `go test -c` 运行 TestSymlinkEscape、TestHostBoundary 通过。以 `unshare --net` 创建仅含回环网卡的临时网络，分配测试地址 192.168.38.19/24 后运行 `python3 -I -B test-host-net.py <amd64程序>`，通过真实普通用户进程、TLS、管理通道、旧入口跳转、HTTP 管理拒绝、配对及注销联调。磁盘、Samba、软件安装、systemd 启动均未对真实主机执行。
+- 下一步在 64 位树莓派实测 M12 迁移与配对保留、断电后 Wi-Fi 和慢启动盘恢复、无盘启动、Windows SMB 写入、只读播放、升级与回退。管理网段变化、忘记密码、系统和文件系统异常仍需本地维护。
+
+## 2026-12-27 · M14 可选远程播放，版本 1401
+
+- Go 中转程序、树莓派端反向连接和 HTTPS 管理设置、Flutter 0.7.0+10 已交付。默认不开启。树莓派和中转之间校验证书与绑定凭据，手机只信任从家庭网络同步的树莓派证书。远程端只处理已配对设备的目录、继续观看、进度和原画请求，未转发免配对入口、首次配对、网页管理或 Samba。原生引擎通过手机上随机的回环地址读流。家庭网络优先，切换网络后可能需刷新或重新打开视频。仅限单路播放，默认每月 10 GB 远程响应体配额，不是运营商计费硬限额。
+- 经用户授权，通过本机 SSH 别名在 Ubuntu 26.04 x86_64 测试机的独立目录运行单个低权限进程，仅监听 TCP 7099。限制单 CPU、96 MiB Go 内存软目标、128 个文件描述符和约 20 Mbit/s 应用层转发总速率。不依赖 Docker，没有操作现有服务、路由器、防火墙、安全组或注册系统服务。复查进程运行超过两小时，主机重启后需手动启动。凭据和密钥在项目外，不打进 APK、升级包或手机公共目录。
+- 网络验证。SSH 只读 `ss` 确认 7099 原先无监听，部署后监听所有 IPv4 接口。服务器本机 TLS 1.3 证书核验通过。经仅绑定电脑回环的临时 SSH 转发运行 `go test -count=1 -v ./internal/relay`，错误凭据拒绝、内层 TLS 和 128 KiB 合成数据一致性通过，临时转发已结束。直接从 Windows 连接公网地址复测两轮，TestBridge 均在建立源端连接时失败。手机 adb 发起的 7099 测试也超时。服务器 UFW 未启用，IPv4 INPUT 默认 ACCEPT。未确认拦截点，不能据此判定公网已通。
+- Windows amd64、PowerShell 7、Go 1.26.12、Chrome。启用 `LITEPLAY_BROWSER_TEST=1` 与 `LITEPLAY_RELAY_DART=1` 运行 `go test -p 1 -race -count=1 -v ./...`，37 项通过，Windows 缺符号链接权限跳过 1 项，Linux 已补测。运行 `go vet ./...`、`pwsh -NoProfile -File .\verify.ps1`、`go mod verify` 成功。管理页绑定、保存、刷新与关闭，临时库 Dart 客户端证书校验、外网地址回退、HEAD、三次 Range 跳读、进度写入、设备撤销、额度和单路切换通过。未传输真实片源。
+- Flutter 首次分析发现两处缺大括号，修正后 `flutter analyze --no-pub`、`flutter test --no-pub -r expanded` 通过 27 项。执行 `pwsh -NoProfile -File .\build-android.ps1`，Gradle 有弃用提示。apksigner 签名与旧 0.6.0 包一致，aapt 确认 0.7.0+10，包含 arm64-v8a 和 armeabi-v7a。没有安装到手机或树莓派。
+- `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w"` 和 amd64 交叉构建，`python deploy/linux/build-appliance.py <ARM64程序> <临时目录> 1401`。使用已交付 M13 安装器内公钥验签成功，首次安装器和升级包有效载荷一致。WSL Ubuntu x86_64 在临时目录执行 `bash -n`、`systemd-analyze verify`、`python3 -I -B test-samba.py` 17 项、`LITEPLAY_DIST=<发行目录> python3 -I -B test-host.py -v` 6 项、Linux 测试二进制 4 项及隔离网络 `test-host-net.py` 均通过。WSL 仍有 root 用户 systemd 会话启动提示。
+- 已在用户目录 `tmp/LitePlay-M14` 和手机 `Download/LitePlay-M14` 放置签名升级包、新装脚本、APK、说明和校验清单，adb push 后逐一核对 SHA-256，5 个文件一致。升级包 SHA-256 为 `f5453995f30e2e2a57e070e30a5894f050cbf03c1e4a21901cb0e56d7890e4b4`。
+- 下一步由有权限的网络管理员核对公网地址映射、云安全组 TCP 7099 入站及来源限制。确认允许实际视频流量后，实测树莓派更新、家庭证书同步、手机移动网络及已有 VPN 下的访问、长时间播放和拖动。不能以 SSH 或本机联调代替公网验收。
+
+## 2026-12-27 · M14 版本 1402 · 迁移中转并修复证书兼容性
+
+- 原服务器的 TCP 8081 已被其他进程占用，未更改。按用户指示迁移到新 Ubuntu 20.04.6 x86_64 主机，先核对 TCP 7099 空闲、程序目录与独立 UID，再运行 `python3 -I -B /opt/liteplay-relay/start-relay.py`。使用独立低权限进程，新建中转凭据。未动 Docker、系统服务、防火墙、安全组或其他业务。未配置开机启动。确认公网传输通过后，按 PID、进程身份、二进制哈希和监听信息确认旧中转无活动连接，使用 pidfd 仅停止旧进程，旧机 7099 已无监听，文件和旧凭据留作备份。
+- Windows PowerShell 7、Go 1.26.12。设置 `LITEPLAY_TEST_LINK` 指向新私有绑定，关闭回环替代，`go test -count=1 -v ./internal/relay` 从公网通过错误凭据拒绝和 128 KiB 合成数据验证。手机 nc 未取得有效握手，改用手机自带 curl 和临时公钥证书。首次出现 curl 60，提示无法读取 X.509 签发者。给新证书设置非空签发者并替换旧的空签发者播放证书，保留 IP SAN 和完整 TLS 验证。
+- 通过 `go test -overlay <临时覆盖文件> -count=1 -run '^TestRemotePlayback$' -v .` 用 Windows 临时媒体库模拟树莓派，连接真实中转。Dart 客户端完成目录、读流和跳读验证。Android 真机通过 adb 调用系统 curl 走公网 TCP 7099，读取 bytes=2-5 返回 206 和 2345，访问管理页返回 403，设备撤销后读流返回 401。使用临时配对、合成数据和临时证书，未上传用户片源。清除外部测试绑定环境变量后 `go test -race -count=1 -run '^Test(Remote|Bridge)' -v ./...` 4 项通过，`go vet ./...` 通过。
+- `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w"` 和 `python deploy/linux/build-appliance.py <ARM64程序> <临时目录> 1402`。使用 M13、1401 的公钥验证签名，核对首次安装器和升级包内容一致。电脑用户目录 `tmp/LitePlay-M14-1402` 和手机 `Download/LitePlay-M14-1402` 的 4 个文件 SHA-256 一致。升级包 SHA-256 为 `de632a6b0bde46754eb7a44d108e40b0635db9d25591d8b134d04df76d534582`。Android 继续使用 0.7.0。电脑原私密绑定文件已更新，未发到公共下载目录。
+- 还需在树莓派网页升级、重新导入最新绑定，在家庭 Wi-Fi 下同步 App 证书，实测移动网络和已有 VPN 下的真实播放、拖动和长时间稳定性。公网合成数据验证不能替代实机播放。
+
+### 2026-12-27 · 1402 完整安装套件
+
+- Windows amd64、PowerShell 7，重新执行 `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go -C server build -p 1 -trimpath -ldflags="-s -w"`、`python deploy/linux/build-appliance.py <ARM64程序> <临时目录> 1402` 和 `pwsh -NoProfile -File client/build-android.ps1`。Git Bash 的 `bash -n` 检查通过。Python 验证安装脚本内签名、架构和版本，内嵌内容与已发的 1402 升级包完全一致。新装无需再升级，已有 M13 或 1401 使用网页上传同一份 1402 升级包。
+- Android SDK 36 的 `apksigner verify --print-certs` 和 `aapt dump badging` 确认 APK 签名与原版匹配，版本 0.7.0+10，支持 arm64-v8a、armeabi-v7a。安装器及 APK 与之前交付的同版本文件哈希一致。已通过 `adb push` 将安装器、APK、说明从电脑用户目录 `tmp/LitePlay-1402-Full` 同步到手机 `Download/LitePlay-1402-Full`，三个文件的 SHA-256 全部一致。私密绑定文件保留在电脑。无构建失败，Gradle 有弃用提示。本次只打包和同步，未覆盖设备安装，实机待测项同上。
+
+## 2026-12-27 · M15 版本 1501 · 统一后台及远程播放排查
+
+- 常驻版 HTTPS 8443 的 `/admin` 和 `/admin/` 重定向至根页面。主机和播放器使用同一套管理页面，共用独立版媒体组件。桌面侧栏、手机底栏、系统分组、登录和密码设置、硬盘、扫描、配对、共享、远程播放和签名升级均已整合。播放进程离线时仍可操作主机。手动运行版的独立管理入口保留。
+- 管理员手动触发中转回环测速，固定连接已绑定的 7099，验证本机播放证书，单次授权、15 秒间隔、最多 4 MiB 合成数据，计入月度额度，遇远程传输让行。显示首字节、吞吐、码率估算、5 秒远程发送均值和 30 秒取流及替换计数。未连生产中转、未读取用户影片，未更改云端、Docker、系统服务或 Android。手机网络、VPN 和真实硬盘不在本次测速路径内。
+- Windows amd64、PowerShell 7、Go 1.26.12、Chrome / Playwright、Dart。清除临时外部绑定环境变量，启用 `LITEPLAY_BROWSER_TEST=1` 和 `LITEPLAY_RELAY_DART=1`，在 server 执行 `go test -p 1 -race -count=1 -v ./...` 最终 39 通过、1 跳过（Windows 无符号链接权限，Linux 补测通过）。`go vet ./...`、`pwsh -NoProfile -File ./verify.ps1`、`go mod verify` 通过。浏览器覆盖 1280、768、375、320 像素宽，含旧入口、登录、扫描、配对码、远程设置、模拟测速结果、播放服务离线与退出。初测离线用例误等隐藏概览，已改为等待离线提示。首次回归失败源于速率浮点精确比较，改为核对实际计量后通过。Windows 回环中转 18.11 Mbps，首字节 8 ms。
+- WSL Ubuntu amd64 临时目录运行 `python3 -I -B test-samba.py` 17 项、`LITEPLAY_DIST=<临时发行目录> python3 -I -B test-host.py -v` 6 项、`systemd-analyze verify`、`bash -n`、Go Linux 测试二进制 5 项和隔离网络 `unshare --net` 内的 `test-host-net.py` 全部通过。覆盖模拟挂载、签名篡改、试启动失败、回退、真实 HTTPS 管理和临时播放进程。WSL 提示 root 用户的 systemd 会话未启动，未影响独立测试。Linux 回环中转 17.81 Mbps，首字节 3 ms。
+- `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go -C server build -p 1 -trimpath -ldflags="-s -w"` 和 `python deploy/linux/build-appliance.py <ARM64程序> <临时目录> 1501`，用 M13 和 1402 安装器公钥验签，确认启动器相同、签名内容与本次新安装器一致，核对架构与内嵌资源。仅将 `LitePlay-1501.lpu` 放入用户目录 `tmp/LitePlay-M15`，通过 `adb push` 同步到手机 `Download/LitePlay-M15`，两端 SHA-256 同为 `c7f31a750071f18a2cb8819255df4173a6293aa48874853a3345d87b206245dd`。
+- 下一步在树莓派原管理页安装升级包，真机确认挂载、配对和进度保留。在不同时间测家庭上行和中转，比较同一影片在家、蜂窝和外部 Wi-Fi 的表现，检查 VPN 路由、云端出网限速、低码率副本和连续播放下的请求替换。未用本机回环结果推断公网实测速率，未判定卡顿根因。
+
+## 2026-12-27 · M15 中转解除 20 Mbps 限速与 1502 网页修正
+
+- 用户截图确认 1501 管理页可用。此前中转测速 0.38 Mbps，首字节 1073 ms，4 MiB 仅接收 0.36 MiB。播放期间另一次截图为 8.78 Mbps、30 秒 14 次请求和 12 次替换。更新前通过 `ss -ntiH` 仅采样 TCP 7099，不读取内容，看到中转接收速率有约 0.2 至 8 Mbps 的短时波动。连接换代影响采样，未证明丢包、上行带宽或播放器是唯一原因。
+- 按用户确认去掉公网中转共享速率调度，保留双向超时、固定缓冲、并发、配对、流量额度和单路播放约束。LitePlay 专用启动脚本的端口检查启用 SO_REUSEADDR，验证仍拒绝重复监听。Windows amd64、PowerShell 7、Go 1.26.12，启用 Chrome 和 Dart 本地测试并清空外部测试绑定，`go test -p 1 -race -count=1 -v -run '^Test(Bridge|HostBrowser|ProbeGuards|Remote.*)$' ./...` 6 项通过，`go vet ./...` 通过。合成回环测试超过 20 Mbps，不代表公网速度。
+- `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go -C server build -p 1 -trimpath -ldflags="-s -w" -o <临时程序> ./cmd/liteplay-relay`。通过 `ssh prod` 和 `scp` 仅更新 LitePlay 中转二进制和启动脚本，核对原进程身份、哈希、端口和权限，用 pidfd 停止旧进程。原程序和启动脚本备份在中转目录的 `.rollout-FIWVFOmO/previous`。保留原凭据和低权限运行方式，未改 Docker、系统服务、防火墙或其他业务。约 1.23 秒后核对新进程、哈希和监听成功，恢复 4 条连接。公网 TLS 1.3 匿名请求返回预期 403。两轮采样未观察到持续视频流，待手机重开影片，复测不拖动时的速率和替换次数。
+- 可选 1502 只修正管理页固定上限提示和码率估算。用 Linux ARM64 交叉构建及 `python deploy/linux/build-appliance.py <程序> <临时目录> 1502` 打包，M13 和 1402 公钥验签通过，`adb push` 后电脑 `tmp/LitePlay-M15` 与手机 `Download/LitePlay-M15` 的 `LitePlay-1502.lpu` SHA-256 均为 `a4070025347ebca03d67eb022500443f3028769a3b8d0b2a7bc5673e8aaf95f9`。未在树莓派安装，不影响线上限速解除。无本轮测试失败。
+
+### M15 · 取消限速后手机连续播放复测
+
+- 用户确认重新打开影片且没有拖动。Windows PowerShell 经 `ssh prod` 在 Ubuntu 上只读执行 `python3 -I -B /opt/liteplay-relay/start-relay.py status`、运行程序 SHA-256 核对和 `ss -ntipH state established '( sport = :7099 )'`，确认新版正在运行。仅统计 LitePlay 的 TCP 计数器，未抓取内容、保存地址、修改服务器或重启服务。两轮采样均成功。
+- 首轮 60 秒每 0.5 秒采样，按两秒分组。中转接收约 0.78 Mbps，发送获确认约 0.70 Mbps，30 组里 26 组低于 1 Mbps。第 20 至 34 秒主要流连接未变，收发均约 0.1 Mbps。另测 25 秒每 0.25 秒采样，按流量方向识别主要连接，接收约 2.24 Mbps，发送获确认约 2.01 Mbps。家庭侧和手机侧的 TCP 平滑往返时间样本中位数分别约 219 和 41 ms，手机侧发送队列中位数为 0。两次都出现多条短连接。采样可能漏掉短连接和连接关闭前的字节，不能用收发差计算丢包率，也不能直接把连接数当作 HTTP 请求替换数。
+- 建议用同一影片、相同手机网络，树莓派改有线后比较。若仍慢，核对家庭宽带上行和到中转的路由，结合树莓派「远程原片传输」30 秒替换计数检查客户端取流。未确认具体瓶颈，未验证手机画面流畅度。
+
+## 2026-12-27 · M16 远程播放优化 · 服务端 1601 与 Android 0.8.0+11
+
+- 仅远程中转启用原片分段和额外预读。启动目标 4 秒，预读目标 45 秒，播放器前向上限 48 MiB。手机代理最多 8 MiB 片段，初始 256 KiB，顺序最大 2 MiB，按需复用、合并重叠读取。临时错误从缺失字节继续，每段最多额外 3 次。播放器控制层显示下载速度、前方缓冲时长与重试。服务端下发 ETag、拒绝同次播放过时的分段序号，远程连接空闲时间从 35 秒延长到 70 秒，保留鉴权、撤销、单设备、流量额度和旧客户端兼容性。
+- Windows amd64 / PowerShell 7 / Go 1.26.12。清除外部测试绑定，`LITEPLAY_RELAY_DART=1` 下 `go test -p 1 -race -count=1 -v ./...` 36 项通过、5 项跳过。开启 `LITEPLAY_BROWSER_TEST=1` 后 `go test -count=1 -v -run Browser .` 通过 5 项（含原跳过的 4 项 Chrome 测试）。Windows 因权限跳过的符号链接测试在 Linux 通过。`go vet ./...`、`go mod verify`、`pwsh -NoProfile -File ./verify.ps1` 通过。
+- Flutter / Dart，`flutter analyze --no-pub` 首轮提示括号及工具导入、插值风格，修正后通过。`flutter test --no-pub -r expanded` 28 项通过。`dart --packages=.dart_tool/package_config.json tool/buffer_check.dart` 初测模拟断线时响应头重复写入，修正测试夹具后 14 组通过，含暂停收包、半途断开、并行读取、拖动、授权失效和清理。约 12 MiB 合成数据的 7 段复用 1 条连接。临时目录内用 FFmpeg testsrc2 生成 14 秒 H.264 MP4，回环代理在第二段传输 64 KiB 后主动断开。恢复后从头及跳转 7.5 秒解码，`ffmpeg -f hash -hash sha256` 均与直接解码一致。
+- WSL Ubuntu amd64，`python3 -I -B test-samba.py` 17 项、`LITEPLAY_DIST=<临时目录> python3 -I -B test-host.py -v` 6 项、Linux Go 测试 6 项、隔离网络 `unshare --net` 中的 `test-host-net.py` 通过，含签名、回退和旧请求保护。WSL 报告 root 的 systemd 用户会话启动失败，未影响独立测试。
+- `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go -C server build -p 1 -trimpath -ldflags="-s -w"` 与 `python deploy/linux/build-appliance.py <ARM64程序> <临时发行目录> 1601`，M13 和 1402 公钥验签通过。执行 `pwsh -NoProfile -File client/build-android.ps1`。Android SDK 36 的 aapt 和 apksigner 确认版本 0.8.0+11、arm64-v8a 和 armeabi-v7a，签名与 M14 中留存的 0.7.0 相同。Gradle 有弃用提示。通过 `adb push` 将两个文件从用户目录 `tmp/LitePlay-M16` 同步至手机 `Download/LitePlay-M16`，两端 SHA-256 一致。
+  - LitePlay-1601.lpu　`5cbe8359ee667fa73341f66b50c64bba13b3685f1379b822e60e88027d501e17`
+  - LitePlay-0.8.0-android.apk　`6469376c44d676c86a2755b84741505dd54974905a4e9af0d7d056dc68523785`
+- 本轮仅交付文件，未在树莓派或手机安装，未修改公网中转。下一步使用同一影片、现有 Wi-Fi、手机蜂窝和原 VPN 实测首帧、连续播放、拖动、重试及进度保存，观察实际缓冲秒数和请求替换次数。原片码率长期超过实际带宽时依然会卡。
+
+### M16 升级后远程播放实测（2026-12-27）
+
+- 用户报告已升级，手机远程播放期间未手动拖动。Windows PowerShell 经 `ssh prod` 在 Ubuntu 20.04 只读运行 `ss -ntipH state established '( sport = :7099 )'`，用 `python3 -I -B -` 汇总 LitePlay 中转计数，未修改服务或读取媒体。两轮均已解除 20 Mbps 限速。
+- 与上次相同，60 秒每 0.5 秒采样，观察到新增 TCP 连接 267 条（上次 20 条，含两侧、备用和控制连接）。接收约 1.41 Mbps，发送获确认约 0.70 Mbps（上次 0.78 和 0.70）。另测 25 秒每 0.25 秒采样，按主要流量方向推测家庭侧与手机侧，平滑 RTT 中位数分别为 27 和 52 ms（上次 219 和 41 ms），手机侧发送队列中位数约 132 KiB（上次 0）。
+- 另测 20 秒每 0.1 秒采样，推测手机侧的 60 条连接中有 57 条在窗口内出现并消失，观测时长中位数约 0.2 秒。30 秒内中转进程 `/proc/<pid>/io` 的 rchar/wchar 增量折合约 4.05/3.90 Mbps，含双向协议数据。短连接会使 ss 漏计字节，进程读写和 TCP 确认均无法直接反映可播放数据量。无法从加密中转确认 HTTP 取消原因及卡顿情况。
+- 本地临时目录使用 `dart --packages=client/.dart_tool/package_config.json <临时目录>/check.dart`，复用 tool/buffer_check.dart 的 slow 场景，合成数据每 200 ms 发送 32 KiB。读取开头 1 KiB 后再读取偏移 64 或 192 KiB 处的 1 KiB，校验均通过，分别用了 1 和 2 条上游连接。下一步核对实机请求替换、缓冲秒数和客户端取消原因，验证是否有播放器探测触发重新连接。尚不能归因于客户端、Wi-Fi 或 VPN。
+
+### M16 拖动后卡顿排查
+
+- 用户反馈新视频从头流畅，拖动进度后卡顿。截图中中转回环 7.98 Mbps，首字节 157 ms，远程原片发送近 5 秒 6.71 Mbps，30 秒 95 次请求、0 次替换。按 server/remote.go 的 beginRead，替换仅统计服务端接收新请求时旧传输仍活跃的情况。无法从连接数推断客户端取消次数。手机滑块仅在松手后提交跳转，远程播放器配置了 4 秒缓冲目标。
+- Windows x64 / Dart 3.14.4 / FFmpeg，在临时目录用 `ffmpeg -f lavfi -i testsrc2=size=960x540:rate=25` 生成 24 秒 4 Mbps H.264 MP4，`ffprobe -skip_frame nokey` 确认关键帧间隔。用 `dart --packages=<客户端 package_config.json> repeat.dart` 和 `short.dart` 通过现有 RemoteBuffer 回环读取，每个请求等 120 ms，每 32 KiB 延迟 32 ms。首轮连续跳转有缓存影响，复测每组重建代理、先解码开头一帧，再单独运行 `ffmpeg -ss <目标> -threads 1 -i <回环地址> -frames:v 1 -f hash -hash sha256 -`。10 秒关键帧间隔下，9.5 秒处耗时 6.67 秒，10.5 秒处 0.92 秒。改为 1 秒间隔后，9.5 秒处 0.95 秒。三组分别新增 2 次上游请求，帧哈希均匹配直接读取。另试 -noaccurate_seek 耗时 6.60 秒，此配置下未观察到加速。
+- 以上计时包含 FFmpeg 进程启动和单帧解码，未模拟 Android 播放器缓冲策略。尚未获知实际影片关键帧间隔或手机恢复时长。下一步区分跳转后一次性等待与恢复后反复停顿，再对照手机缓冲、下载和重试。未改动播放代码、线上服务或用户媒体。
+
+## 2026-12-27 · M17 远程跳转后连续缓冲 · Android 0.8.1+12
+
+- 用户反馈跳转后反复播放几秒又停顿。从头播放保持 4 秒缓冲目标，首次手动跳转后将重新缓冲目标设为 7 秒，保留原画和原定位方式。代理给前方 384 KiB 内的跳读最多 650 ms 等待预读追上，零散小请求减少多余预读，恢复顺序读取时扩大分段。跳转命中缓存也会淘汰旧长读取。远程控制栏增加本次请求、取消、首字节缓存命中和重试计数，不保存路径、令牌或观看记录。未修改服务端和中转。
+- Windows x64 / PowerShell 7 / Dart 3.14.4。在 client 运行 `dart --packages=.dart_tool/package_config.json tool/buffer_check.dart`。模拟起播后跳至 4 MiB，再间隔 192 KiB 读 16 个 4 KiB 范围。原版触发重连断言，完整场景含起播共 17 条连接，探测段 2579 ms。第一版 2 条连接但多下载了跳过的内容，用时 2857 ms。缩小零散读取预读量后两次分别为 1431、1438 ms，含起播 16 次上游请求、2 条连接。继续顺序读取 1 MiB 仅新增 1 次请求。最终 17 组全部通过，含附近下载停滞、跳回缓存、断线恢复和授权失败。此为合成访问模式，尚不确定实机出现相同读法。
+- `flutter analyze --no-pub` 无问题，`flutter test --no-pub -r expanded` 28 项通过。临时目录用 FFmpeg testsrc2 合成 24 秒 H.264 MP4，Dart 回环代理经 RemoteBuffer 模拟延迟，依次从 0、14.5、3.5、13.9、21.5 秒用 `ffmpeg -ss <位置> -threads 1 -i <地址> -frames:v 50 -f hash -hash sha256 -` 解码，均与直接读取帧哈希一致。
+- `pwsh -NoProfile -File client/build-android.ps1` 成功，Gradle 仍有弃用提示。SDK 36 的 aapt、apksigner 确认版本 0.8.1+12、两种 ARM 架构及与 M16 相同的签名。使用 adb push 从用户目录 tmp/LitePlay-M17 同步到手机 Download/LitePlay-M17，LitePlay-0.8.1-android.apk 两端 SHA-256 均为 `22dedcb5452fe1aa29eb8d784f2823773fc9bd9b90ec10e010bc196e4cb6fca7`。未代装，未实测 Android 播放。下一步用相同影片和网络跳到原卡顿位置，观察 60 秒内缓冲是否反复归零及取消、重试变化。
+
+## 2026-12-27 · M18 远程播放取消过多 · Android 0.8.2+13
+
+- 用户反馈 0.8.1 在 Wi-Fi 下也卡顿。本次实测为蜂窝网络、已拖动。手机截图显示下载 1.15 Mbps，缓冲 1.7 秒，累计请求 546，主动取消 1524，首字节命中 1509/1526，重试 0。取消发生在客户端，可能早于实际发出 HTTP 请求。无法由此推断蜂窝丢包或复现家里直连表现。
+- Windows PowerShell 经 `ssh prod` 只读运行 `ss -ntipH state established '( sport = :7099 )'`，用 `python3 -I -B -` 统计连接与中转进程 io。60 秒内约 40 秒后流量归零，原因未知。只比较两次开头 30 秒，每 0.5 秒采样，新增连接 144 条，上次 0.8.0 未拖动时为 140 条。进程 30 秒读写约 4.12/3.86 Mbps，上次 30 秒另测约 4.05/3.90 Mbps，均含协议开销。另测 20 秒每 0.1 秒采样，推测手机侧观察到 75 条连接（上次 60），完整落在窗口内的 73 条中位存续 0.2 秒（上次 0.2）。25 秒每 0.25 秒取样，按流量方向估计家庭和手机侧 TCP RTT 中位数约 27/47 ms（上次 27/52），本轮有效样本仅 14/6 个。未改动中转服务。加密中转无法测出可用视频字节比例。
+- 本地复现两个已缓存位置交替打开长范围、仅读首段后断开。0.8.1 共 82 次读取、80 次首字节命中，仍有 78 次取消、83 次上游请求、79 条连接。仅移除自动抢占后仍有 19 至 20 次请求，说明需要检测播放器关闭连接。现在长响应由代理监听本地套接字断开，普通读取共用一个上游下载，手动跳转后 1.5 秒内仅第一条读取可抢占。撤回 7 秒缓冲调整，恢复 4 秒。相同模拟降到 0 次取消、2 次上游请求、1 条连接。增加到 1526 次读取仍为 2 次上游请求。该测试使用合成数据，无法得知实际播放器每次所读位置。
+- Windows x64 / Dart 3.14.4。`dart --packages=.dart_tool/package_config.json tool/buffer_check.dart` 19 组通过。初版夹具返回类型错误，已修正。新增断开重读与并行长范围校验。`flutter analyze --no-pub`、`flutter test --no-pub -r expanded` 28 项、`LITEPLAY_RELAY_DART=1` 下 `go -C server test -p 1 -count=1 -v -run '^TestRemote(Playback|ReadOrder)$' .` 均通过。临时目录 FFmpeg 合成 24 秒 H.264，回环模拟延迟，0、14.5、3.5、13.9、21.5 秒起各解码 50 帧，`-f hash -hash sha256` 均匹配直接解码。该场景部分跳转耗时比上版长，未验证实机流畅性。
+- `pwsh -NoProfile -File client/build-android.ps1` 成功，Gradle 有弃用提示。SDK 36 aapt、apksigner 确认 Android 0.8.2+13、双 ARM 架构、签名和 0.8.1 相同。已用 adb push 从用户目录 tmp/LitePlay-M18 同步到手机 Download/LitePlay-M18，LitePlay-0.8.2-android.apk 两端 SHA-256 均为 `86ff93cb133fa8d1a711965cada72ffff4d0de735cac104e77c06c3deb67d16c`。未安装。下一步实机分别验证外部 Wi-Fi、家庭直连和蜂窝网络，单次拖动后检查取消是否停止增长，缓冲能否保持及是否继续卡顿。
+
+## 2026-12-28 · M19 家庭直连缓冲 · Android 0.8.3+14
+
+- 用户确认 0.8.2 远程播放已恢复，家庭直连仍反复转圈。已同步远程配置的客户端在家庭 HTTPS 7099 直连时也复用同一端点的 HEAD 元数据、分段缓存、断线续传、主动跳转通知及播放器内存预读配置。播放栏按正在使用的视频端点显示「家庭直连」或「远程」，进度接口的路由变化不会改变该标识。保留远程下载算法和未同步配置的旧 HTTP 8080 路径。服务端仅新增测试。
+- Windows x64 / PowerShell 7 / Go 1.26.12 / Dart 3.14.4。设置 `LITEPLAY_RELAY_DART=1`，新增 `TestDirectBufferedPlayback`。临时媒体和数据库、回环 TLS、实际 Go 播放处理器和 Dart 代理。读取两个 256 KiB 片段后，在两个位置交替进行 40 次只读开头的长请求。旧代码未通过，服务端记录 42 次视频 GET、60,620,800 字节写入。修改后 `go -C server test -p 1 -count=1 -v -run '^Test(DirectBufferedPlayback|RemotePlayback|RemoteReadOrder)$' .` 三项通过，局域网用例再单独跑 `-count=3` 均为 2 次 GET、524,288 字节。写入量为模拟场景的应用层计数，不能直接换算成实机 Wi-Fi 消耗。
+- client 目录 `flutter analyze --no-pub` 无问题，`flutter test --no-pub -r expanded` 28 项通过，`dart --packages=.dart_tool/package_config.json tool/buffer_check.dart` 19 组通过。临时目录 FFmpeg 生成 24 秒 4 Mbps H.264 MP4，使用 `go -C server test -overlay <临时测试配置> -p 1 -count=1 -run '^TestDirectBufferedPlayback$' -v .` 经同一家庭 TLS 处理器和客户端代理测试 0、14.5、3.5、13.9、21.5 秒五处。每处 `ffmpeg -ss <位置> -threads 1 -i <地址> -frames:v 50 -f hash -hash sha256 -` 解码均匹配直接读取。
+- `pwsh -NoProfile -File client/build-android.ps1` 成功，Gradle 仍有弃用提示。SDK 36 aapt 与 apksigner 确认版本 0.8.3+14、双 ARM 架构、签名与 0.8.2 一致。通过 adb push 从用户目录 tmp/LitePlay-M19 同步至手机 Download/LitePlay-M19。LitePlay-0.8.3-android.apk 两端 SHA-256 均为 `cd04077a0eab2c17d5bc0b2b26a03946233af58dc941d9a533158a0a468cb859`。未代装。下一步在家庭 Wi-Fi 下确认显示「家庭直连」，用同一影片验证起播、跳转后持续播放、缓冲时长和进度保存。
+
+## 2026-12-28 · Windows 视频搬移设计交接（仅文档，尚未开发）
+
+- 用户确认后续由其他 AI 实施，再独立核验。设计入口为 [MOVE_DESIGN.md](docs/MOVE_DESIGN.md)，配套 [MOVE_CONTRACT.md](docs/MOVE_CONTRACT.md) 与 [MOVE_ACCEPTANCE.md](docs/MOVE_ACCEPTANCE.md)。仍以 M19 为最近可运行版本。此记录不构成实施、部署或删除授权。
+- Windows / PowerShell 7 通过 Get-Content 校对内部链接、表格列数和 63 个唯一用例编号，使用 Compress-Archive 生成用户 tmp 目录中的 LitePlay-Move-Design-v1.0.zip，ZipFile 与 Get-FileHash 核验三份文档逐项一致。不含代码、配置及附件。
+- 未更改程序或线上服务，未测试搬移功能。下一步由实施者在获准后按阶段交付，复核时独立验证整批回执、目标保护、源文件身份、断电恢复与播放回归。云主机迁移和高危告警处置另行评估。

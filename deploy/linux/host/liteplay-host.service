@@ -1,0 +1,19 @@
+[Unit]
+Description=LitePlay home media console
+After=network-online.target smbd.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I -B /opt/liteplay-host/boot.py
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=25
+UMask=0077
+LimitCORE=0
+StandardOutput=null
+
+[Install]
+WantedBy=multi-user.target

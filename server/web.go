@@ -1,12 +1,27 @@
 package main
 
 import (
+	"bytes"
 	"embed"
+	"html/template"
 	"net/http"
 )
 
 //go:embed web/*
 var pages embed.FS
+
+// Both entry points share the same media controls. Render static markup once.
+func consoleHTML(path string) []byte {
+	t := template.Must(template.ParseFS(pages, path, "web/admin/components.html"))
+	var buf bytes.Buffer
+	if err := t.Execute(&buf, nil); err != nil {
+		panic(err)
+	}
+	return buf.Bytes()
+}
+
+var standaloneHTML = consoleHTML("web/admin/index.html")
+var hostedHTML = consoleHTML("web/host/index.html")
 
 const browserCookie = "liteplay_device"
 
@@ -36,7 +51,7 @@ func sameSiteRequest(w http.ResponseWriter, r *http.Request) bool {
 	case "", "same-origin", "none":
 		return true
 	}
-	return r.Method == "GET" && r.URL.Path == "/"
+	return r.Method == "GET" && (r.URL.Path == "/" || r.URL.Path == "/admin/" || r.URL.Path == "/admin")
 }
 
 func servePage(w http.ResponseWriter, r *http.Request) bool {
@@ -48,11 +63,18 @@ func servePage(w http.ResponseWriter, r *http.Request) bool {
 	case "/":
 		path = "/index.html"
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	case "/icon.svg":
+	case "/admin", "/admin/":
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method == "GET" {
+			w.Write(standaloneHTML)
+		}
+		return true
+	case "/icon.svg", "/admin/server.svg":
 		w.Header().Set("Content-Type", "image/svg+xml")
-	case "/app.css":
+	case "/app.css", "/admin/admin.css":
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	case "/app.js":
+	case "/app.js", "/admin/admin.js", "/admin/monitor.js":
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	default:
 		return false

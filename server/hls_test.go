@@ -47,6 +47,11 @@ func TestHLSPlayback(t *testing.T) {
 	}
 	request(t, s, "GET", "/sub/"+id+"/1.vtt", "", 422)
 	list := request(t, s, "GET", root+"index.m3u8", "", 200).Body.String()
+	var stored []byte
+	check(t, s.db.QueryRow("SELECT cuts FROM hls_index WHERE media_id=?", id).Scan(&stored))
+	if string(stored) != "[0,10000,20000,24000]" {
+		t.Fatal("unexpected stored cuts")
+	}
 	t.Log(list)
 	if !strings.Contains(list, "#EXT-X-ENDLIST") || !strings.Contains(list, "1.m4s") {
 		t.Fatal("playlist")
@@ -98,6 +103,40 @@ func TestMediaLimits(t *testing.T) {
 		if _, _, err := fragment(b); err == nil {
 			t.Fatal("incomplete mp4")
 		}
+	}
+}
+
+func TestSegmentIndex(t *testing.T) {
+	s, media, data := fixture(t)
+	id := folders(t, s, "")[0].ID
+	p := playbackPlan{Duration: 24000, Video: track{Index: 1}}
+	_, err := s.db.Exec("INSERT INTO hls_index VALUES(?,1,0,24000,?)", id, []byte("[0,10000,20000,24000]"))
+	check(t, err)
+	check(t, s.db.Close())
+	s = startTest(t, media, data)
+	f, err := os.Open(filepath.Join(media, episode))
+	check(t, err)
+	defer f.Close()
+	// 模拟字节不能被 ffprobe 解析，必须命中重启后的索引才能取到边界。
+	cuts, err := s.segmentCuts(t.Context(), id, f, p)
+	check(t, err)
+	if !slices.Equal(cuts, []int64{0, 10000, 20000, 24000}) {
+		t.Fatal("bad segment bounds")
+	}
+	for _, invalid := range [][]int64{nil, {0}, {1, 24000}, {0, 5000, 4000, 24000}, {0, 23000}} {
+		if validCuts(invalid, p.Duration) {
+			t.Fatal("invalid cuts accepted")
+		}
+	}
+	check(t, f.Close())
+	check(t, os.WriteFile(filepath.Join(media, episode), []byte("replacement"), 0600))
+	if folders(t, s, "")[0].ID == id {
+		t.Fatal("old id reused")
+	}
+	var count int
+	check(t, s.db.QueryRow("SELECT count(*) FROM hls_index").Scan(&count))
+	if count != 0 {
+		t.Fatal("stale index")
 	}
 }
 

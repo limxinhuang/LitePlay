@@ -18,6 +18,7 @@ func TestStore(t *testing.T) {
 	check(t, err)
 	defer db.Close()
 	s := &server{db: db, library: "a"}
+	check(t, s.loadScope())
 	files := []item{{path: filepath.Join("中文", "第 2 集.mkv"), Kind: "video", Size: 8}}
 	check(t, s.index(files))
 	id := files[0].ID

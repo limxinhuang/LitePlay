@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -6,6 +7,8 @@ import 'package:media_kit_video/media_kit_video.dart';
 typedef TrackOption = ({String id, String label, bool selected});
 
 abstract class PlaybackEngine extends ChangeNotifier {
+  int get bufferedMs => 0;
+  Future<void> prepareNetwork() async {}
   List<TrackOption> tracks(bool audio) => const [];
   Future<void> selectTrack(bool audio, String id) async {}
   int get position;
@@ -28,6 +31,7 @@ class KitEngine extends PlaybackEngine {
   final _subscriptions = <StreamSubscription<dynamic>>[];
   bool _closed = false;
   bool _broken = false;
+  bool _network = false;
 
   KitEngine({Player? player})
     : _player =
@@ -98,6 +102,34 @@ class KitEngine extends PlaybackEngine {
   @override
   int get position => _player.state.position.inMilliseconds;
   @override
+  int get bufferedMs =>
+      (_player.state.buffer.inMilliseconds - position).clamp(0, duration);
+  @override
+  Future<void> prepareNetwork() async {
+    _network = true;
+    final native = _player.platform;
+    if (native is! NativePlayer) return;
+    // The loopback proxy handles network recovery. Give it time to resume
+    // the same byte range instead of forcing the demuxer to open a new URL.
+    const options = {
+      'network-timeout': '60',
+      'cache': 'yes',
+      'cache-on-disk': 'no',
+      'cache-pause': 'yes',
+      'cache-pause-initial': 'yes',
+      'cache-pause-wait': '4',
+      'cache-secs': '45',
+      'demuxer-readahead-secs': '45',
+      'demuxer-max-bytes': '50331648',
+      'demuxer-max-back-bytes': '8388608',
+    };
+    for (final option in options.entries) {
+      if (_closed) return;
+      await native.setProperty(option.key, option.value);
+    }
+  }
+
+  @override
   int get duration => _player.state.duration.inMilliseconds;
   @override
   bool get playing => _player.state.playing;
@@ -110,10 +142,13 @@ class KitEngine extends PlaybackEngine {
   @override
   double get volume => _player.state.volume;
   @override
-  Widget surface() => Video(
-    controller: _controller,
+  Widget surface() => videoSurface(_controller);
+
+  // 由 Video 按播放状态管理亮屏，暂停和销毁时自动释放。
+  static Video videoSurface(VideoController controller) => Video(
+    controller: controller,
     controls: NoVideoControls,
-    wakelock: false,
+    wakelock: defaultTargetPlatform == TargetPlatform.android,
   );
   @override
   Future<void> open(Uri uri, int start, Map<String, String> headers) async {
@@ -126,15 +161,19 @@ class KitEngine extends PlaybackEngine {
       ),
     );
     await controller.waitUntilFirstFrameRendered.timeout(
-      const Duration(seconds: 20),
+      Duration(seconds: _network ? 75 : 20),
     );
   }
 
   @override
   Future<void> toggle() => _player.playOrPause();
   @override
-  Future<void> seek(int ms) =>
-      _player.seek(Duration(milliseconds: ms.clamp(0, duration)));
+  Future<void> seek(int ms) async {
+    if (!_closed) {
+      await _player.seek(Duration(milliseconds: ms.clamp(0, duration)));
+    }
+  }
+
   @override
   Future<void> setVolume(double value) =>
       _player.setVolume(value.clamp(0, 100));

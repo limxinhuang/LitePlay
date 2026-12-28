@@ -38,10 +38,12 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case path == "/health" && r.Method == "GET":
 		root, err := s.root()
+		available := false
 		if err == nil {
+			available, _ = s.sharedAvailable(root)
 			root.Close()
 		}
-		reply(w, 200, map[string]any{"status": "ok", "media_available": err == nil})
+		reply(w, 200, map[string]any{"status": "ok", "media_available": available})
 	case (strings.HasPrefix(path, "/hls/") || strings.HasPrefix(path, "/sub/")) && (r.Method == "GET" || r.Method == "HEAD"):
 		s.compatible(w, r)
 	case strings.HasPrefix(path, "/play/") && r.Method == "GET":
@@ -64,8 +66,16 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func mediaError(w http.ResponseWriter, err error) {
+	if driveError(err) {
+		fail(w, http.StatusServiceUnavailable)
+		return
+	}
+	fail(w, http.StatusNotFound)
+}
+
 func (s *server) folders(w http.ResponseWriter, r *http.Request) {
-	path := "."
+	var path string
 	if r.URL.RawQuery != "" {
 		q := r.URL.Query()
 		if len(q) != 1 || len(q["id"]) != 1 {
@@ -85,9 +95,18 @@ func (s *server) folders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
-	list, err := readFolder(root, path)
+	var list []item
+	if path == "" {
+		list, err = s.selected.Load().listing(root)
+	} else {
+		list, err = s.selected.Load().readFolder(root, path)
+	}
 	if err != nil {
-		fail(w, 404)
+		if r.URL.RawQuery == "" {
+			fail(w, 503)
+			return
+		}
+		mediaError(w, err)
 		return
 	}
 	if err = s.index(list); err != nil {
@@ -133,6 +152,11 @@ func (s *server) openVideo(w http.ResponseWriter, id string) (*os.File, item) {
 	defer root.Close()
 	f, actual, err := inspectVideo(root, v.path)
 	if err != nil {
+		mediaError(w, err)
+		return nil, v
+	}
+	if s.selected.Load().whole && !onMediaVolume(root, f) {
+		f.Close()
 		fail(w, 404)
 		return nil, v
 	}
@@ -151,6 +175,8 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	defer f.Close()
 	w.Header().Set("Content-Type", mediaType(v.Name))
+	// The library issues a fresh ID when file identity, mtime or size changes.
+	w.Header().Set("ETag", `"`+v.ID+`"`)
 	http.ServeContent(&streamWriter{ResponseWriter: w}, r, v.Name, time.Unix(0, v.mtime), f)
 }
 

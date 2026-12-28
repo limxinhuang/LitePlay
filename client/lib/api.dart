@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'relay.dart';
+import 'remote_buffer.dart';
 
 typedef Json = Map<String, dynamic>;
 
@@ -46,6 +48,10 @@ class ApiFailure implements Exception {
   const ApiFailure(this.message);
 }
 
+class MediaOffline extends ApiFailure {
+  const MediaOffline() : super('媒体盘未连接，请检查硬盘后重试。');
+}
+
 class Conflict implements Exception {
   final Progress current;
   const Conflict(this.current);
@@ -75,10 +81,46 @@ class LibraryApi {
   LibraryApi({http.Client? client})
     : _http = client ?? http.Client(),
       _base = Uri.parse('http://127.0.0.1:8080/');
-  LibraryApi.lan(String address, {String? token, http.Client? client})
-    : _base = lanServer(address),
-      _token = token,
-      _http = client ?? http.Client();
+  LibraryApi.lan(
+    String address, {
+    String? token,
+    http.Client? client,
+    Json? profile,
+  }) : _base = lanServer(address),
+       _token = token,
+       _http = client ?? http.Client() {
+    if (profile != null) _route = RelayRoute(_base, profile);
+  }
+  RelayRoute? _route;
+  bool get outside => _route?.outside ?? false;
+  bool? get playbackOutside => _route?.playbackOutside;
+  double get downloadMbps => _route?.mbps ?? 0;
+  RemoteStats? get remoteStats => _route?.stats;
+  int get playbackRetry => _route?.retry ?? 0;
+  int? get playbackFailure => _route?.failure;
+  bool get configured => _route != null;
+  Json get saved => {
+    'ip': _base.host,
+    'token': _token,
+    if (configured) 'relay': _route!.profile,
+  };
+  Future<void> syncRoute() async {
+    final data = await _call(_base.resolve('remote-info'), setup: true);
+    final info = data['relay'];
+    if (info is! Json) throw const ApiFailure('请先在树莓派管理页开启远程播放。');
+    final next = RelayRoute(_base, info);
+    _route?.close();
+    _route = next;
+  }
+
+  Future<Uri> playback(String id) async {
+    final uri = stream(id);
+    if (_route == null) return uri;
+    return _route!.playback(uri, headers['Authorization']!);
+  }
+
+  void endPlayback() => _route?.closePlayback();
+  void noteSeek() => _route?.noteSeek();
   final http.Client _http;
   final Uri _base;
   String? _token;
@@ -101,6 +143,9 @@ class LibraryApi {
       throw const ApiFailure('配对凭据无效，请检查服务端。');
     }
     _token = token;
+    if (data['relay'] is Json) {
+      _route = RelayRoute(_base, data['relay'] as Json);
+    }
     return token;
   }
 
@@ -111,6 +156,7 @@ class LibraryApi {
     Json? body,
     bool head = false,
     bool pairing = false,
+    bool setup = false,
   }) async {
     try {
       final request = http.Request(
@@ -130,10 +176,17 @@ class LibraryApi {
         request.headers['Content-Type'] = 'application/json';
         request.body = jsonEncode(body);
       }
-      final response = await _http
-          .send(request)
-          .then(http.Response.fromStream)
-          .timeout(const Duration(seconds: 4));
+      final response = _route != null && !setup && !pairing
+          ? await _route!.request(
+              request.method,
+              url,
+              headers,
+              body == null ? null : request.body,
+            )
+          : await _http
+                .send(request)
+                .then(http.Response.fromStream)
+                .timeout(const Duration(seconds: 4));
       switch (response.statusCode) {
         case 200:
         case 201:
@@ -152,13 +205,14 @@ class LibraryApi {
           }
           throw const Unauthorized();
         case 429:
+          if (!pairing) throw const ApiFailure('远程播放有人在用，或本月流量已达到上限。');
           throw const ApiFailure('尝试次数过多，请在服务端输入 pair 生成新码。');
         case 404:
           throw const ApiFailure('文件或目录已变化，请返回并刷新。');
         case 403:
           throw const ApiFailure('没有访问权限，请检查目录权限。');
         case 503:
-          throw const ApiFailure('媒体盘未连接，请检查硬盘后重试。');
+          throw const MediaOffline();
         default:
           throw const ApiFailure('服务暂时不可用，请稍后重试。');
       }
@@ -168,6 +222,8 @@ class LibraryApi {
       throw ApiFailure(
         remote ? '无法连接，请检查 Wi-Fi、地址和服务端。' : '无法连接本机服务，请先启动 LitePlay 服务端。',
       );
+    } on HandshakeException {
+      throw const ApiFailure('远程身份验证失败，请回家后同步远程设置。');
     } on SocketException {
       throw const ApiFailure('服务已断开。');
     } on FormatException {
@@ -215,5 +271,8 @@ class LibraryApi {
     );
   }
 
-  void close() => _http.close();
+  void close() {
+    _route?.close();
+    _http.close();
+  }
 }

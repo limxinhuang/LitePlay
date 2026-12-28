@@ -1,15 +1,17 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'api.dart';
 import 'session.dart';
 import 'watch.dart';
+import 'design.dart';
 
-const background = Color(0xff0e1117),
-    panel = Color(0xff191e26),
-    mint = Color(0xff70e6c4),
-    muted = Color(0xff9da9b9);
-const heading = TextStyle(fontSize: 21, fontWeight: FontWeight.w600);
+const heading = TextStyle(
+  fontSize: 20,
+  fontWeight: FontWeight.w700,
+  color: textInk,
+);
 const small = TextStyle(fontSize: 13, color: muted);
 const margin = EdgeInsets.symmetric(horizontal: 32);
 
@@ -23,10 +25,21 @@ String sizeLabel(int bytes) {
   return '${(bytes / 1024).ceil()} KB';
 }
 
+enum _Area { toolbar, cards, files, retry }
+
 class LibraryPage extends StatefulWidget {
-  const LibraryPage({super.key, required this.api, this.onForget});
+  const LibraryPage({
+    super.key,
+    required this.api,
+    this.onForget,
+    this.onSync,
+    this.android = false,
+    this.television = false,
+  });
+  final bool android, television;
   final LibraryApi api;
   final VoidCallback? onForget;
+  final Future<void> Function()? onSync;
   @override
   State<LibraryPage> createState() => _LibraryState();
 }
@@ -40,6 +53,161 @@ class _LibraryState extends State<LibraryPage> {
   bool rewind = true, busy = true, opening = false;
   String? error;
   int loadNumber = 0;
+  Timer? retry;
+  final remoteFocus = FocusNode(debugLabel: '媒体库遥控器');
+  final cards = ScrollController();
+  final settings = GlobalKey<PopupMenuButtonState<int>>();
+  late bool remoteMode = widget.television;
+  _Area area = _Area.toolbar;
+  int tool = 0, card = 0, index = 0;
+  static const double sectionHeight = 64, cardHeight = 164, rowHeight = 66;
+  static const double cardWidth = 300, gap = 16;
+
+  void selectContent({String? restore, bool resume = false}) {
+    card = resume ? recent.indexWhere((r) => r.entry.id == restore) : 0;
+    index = items.indexWhere((e) => e.id == restore);
+    area = recent.isNotEmpty && index < 0 || (resume && card >= 0)
+        ? _Area.cards
+        : items.isNotEmpty
+        ? _Area.files
+        : _Area.toolbar;
+    if (index < 0) index = 0;
+    if (card < 0) card = 0;
+    tool = 0;
+  }
+
+  void revealSelection() {
+    if (!mounted ||
+        !remoteMode ||
+        busy ||
+        error != null ||
+        !scroll.hasClients) {
+      return;
+    }
+    void reveal(ScrollController c, double start, double size) {
+      final view = c.position;
+      final end = start + size;
+      if (start < c.offset || end > c.offset + view.viewportDimension) {
+        final target = start < c.offset ? start : end - view.viewportDimension;
+        c.jumpTo(target.clamp(0.0, view.maxScrollExtent));
+      }
+    }
+
+    if (area == _Area.cards) {
+      scroll.jumpTo(0);
+      if (cards.hasClients) {
+        reveal(cards, 32 + card * (cardWidth + gap) - 8, cardWidth + 16);
+      }
+    } else if (area == _Area.files) {
+      final header =
+          sectionHeight + (recent.isEmpty ? 0 : sectionHeight + cardHeight);
+      reveal(scroll, header + index * rowHeight, rowHeight);
+    }
+  }
+
+  KeyEventResult remoteKey(FocusNode node, KeyEvent event) {
+    final k = event.logicalKey;
+    final left = k == LogicalKeyboardKey.arrowLeft;
+    final right = k == LogicalKeyboardKey.arrowRight;
+    final up = k == LogicalKeyboardKey.arrowUp;
+    final down = k == LogicalKeyboardKey.arrowDown;
+    final ok =
+        k == LogicalKeyboardKey.select ||
+        k == LogicalKeyboardKey.enter ||
+        k == LogicalKeyboardKey.numpadEnter ||
+        k == LogicalKeyboardKey.gameButtonA;
+    if (!left && !right && !up && !down && !ok) return KeyEventResult.ignored;
+    if (event is KeyUpEvent ||
+        busy ||
+        opening ||
+        (event is KeyRepeatEvent &&
+            (ok || (area == _Area.files && (left || right))))) {
+      return KeyEventResult.handled;
+    }
+    if (!remoteMode) {
+      setState(() => remoteMode = true);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && ModalRoute.isCurrentOf(context) == true) {
+          remoteFocus.requestFocus();
+        }
+      });
+    }
+    if (ok || (area == _Area.files && right)) {
+      switch (area) {
+        case _Area.toolbar:
+          if (tool == 0) {
+            load();
+          } else {
+            settings.currentState?.showButtonMenu();
+          }
+        case _Area.retry:
+          load();
+        case _Area.cards:
+          play(recent[card].entry);
+        case _Area.files:
+          final entry = items[index];
+          entry.folder ? enter(entry) : play(entry);
+      }
+    } else if (left &&
+        area != _Area.cards &&
+        (area != _Area.toolbar || tool == 0)) {
+      back(path.length - 1);
+    } else {
+      setState(() {
+        switch (area) {
+          case _Area.toolbar:
+            if (left || right) tool = right ? 1 : 0;
+            if (down) {
+              if (error != null) {
+                area = _Area.retry;
+              } else if (recent.isNotEmpty) {
+                area = _Area.cards;
+              } else if (items.isNotEmpty) {
+                area = _Area.files;
+              }
+            }
+          case _Area.retry:
+            if (up) area = _Area.toolbar;
+          case _Area.cards:
+            if (left && card > 0) card--;
+            if (right && card + 1 < recent.length) card++;
+            if (down && items.isNotEmpty) area = _Area.files;
+            if (up) area = _Area.toolbar;
+          case _Area.files:
+            if (down && index + 1 < items.length) index++;
+            if (up) {
+              if (index > 0) {
+                index--;
+              } else {
+                area = recent.isEmpty ? _Area.toolbar : _Area.cards;
+              }
+            }
+        }
+      });
+      revealSelection();
+      WidgetsBinding.instance.addPostFrameCallback((_) => revealSelection());
+    }
+    return KeyEventResult.handled;
+  }
+
+  Widget highlight(bool selected, Widget child) {
+    if (!widget.android) return child;
+    final active = remoteMode && selected;
+    return Semantics(
+      selected: active ? true : null,
+      child: DecoratedBox(
+        key: active ? const ValueKey('remote-selection') : null,
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(14),
+          border: active ? Border.all(color: accentBlue, width: 3) : null,
+        ),
+        child: child,
+      ),
+    );
+  }
+
+  bool get nativePreferences => Platform.isAndroid || Platform.isMacOS;
   File? get preference {
     final base = Platform.environment['LOCALAPPDATA'];
     return base == null ? null : File('$base/LitePlay/client/rewind');
@@ -48,8 +216,8 @@ class _LibraryState extends State<LibraryPage> {
   @override
   void initState() {
     super.initState();
-    if (Platform.isAndroid) {
-      androidRewind();
+    if (nativePreferences) {
+      platformRewind();
     }
     try {
       rewind = preference?.readAsStringSync() != 'off';
@@ -59,7 +227,7 @@ class _LibraryState extends State<LibraryPage> {
     load();
   }
 
-  Future<void> androidRewind([bool? value]) async {
+  Future<void> platformRewind([bool? value]) async {
     try {
       final enabled = await const MethodChannel(
         'liteplay/device',
@@ -67,6 +235,8 @@ class _LibraryState extends State<LibraryPage> {
       if (mounted && enabled != null) {
         setState(() => rewind = enabled);
       }
+    } on MissingPluginException {
+      // 无原生宿主的组件测试。
     } on PlatformException {
       /* 设置仅在本次运行生效。 */
     }
@@ -74,16 +244,64 @@ class _LibraryState extends State<LibraryPage> {
 
   @override
   void dispose() {
+    retry?.cancel();
+    cards.dispose();
+    remoteFocus.dispose();
     scroll.dispose();
     super.dispose();
   }
 
-  Future<void> load({double? offset}) async {
+  Future<void> syncRemote() async {
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('同步远程播放'),
+        content: const Text(
+          '请仅在可信的家庭 Wi-Fi 下同步树莓派证书。同步后优先连接家里，在外自动使用中转，播放会消耗手机流量。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('已连接家庭 Wi-Fi'),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    try {
+      await widget.onSync!();
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已同步远程设置')));
+      await load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e is ApiFailure ? e.message : '同步失败，请检查网络与设备存储。'),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> load({
+    double? offset,
+    bool automatic = false,
+    String? restore,
+    bool resume = false,
+  }) async {
+    retry?.cancel();
     final ticket = ++loadNumber;
     final target = offset ?? (scroll.hasClients ? scroll.offset : 0);
     setState(() {
       busy = true;
-      error = null;
+      if (!automatic) error = null;
     });
     try {
       final result = await widget.api.folders(path.lastOrNull?.id);
@@ -94,17 +312,36 @@ class _LibraryState extends State<LibraryPage> {
       setState(() {
         items = result;
         recent = resumes;
+        selectContent(restore: restore, resume: resume);
+        error = null;
         busy = false;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && ticket == loadNumber && scroll.hasClients) {
           scroll.jumpTo(target.clamp(0.0, scroll.position.maxScrollExtent));
+          if (widget.android && ModalRoute.isCurrentOf(context) == true) {
+            remoteFocus.requestFocus();
+          }
+          revealSelection();
         }
       });
     } catch (e) {
       if (mounted && ticket == loadNumber) {
         setState(() {
+          if (!automatic) area = _Area.retry;
           error = e is ApiFailure ? e.message : '无法读取媒体目录。';
+          if (e is MediaOffline) {
+            error = '媒体盘未连接，接回后将自动刷新。';
+            retry = Timer(
+              const Duration(seconds: 5),
+              () => load(
+                offset: target,
+                automatic: true,
+                restore: restore,
+                resume: resume,
+              ),
+            );
+          }
           busy = false;
         });
       }
@@ -122,9 +359,10 @@ class _LibraryState extends State<LibraryPage> {
       return;
     }
     final offset = offsets[depth];
+    final restore = path[depth].id;
     offsets.length = depth;
     path.length = depth;
-    load(offset: offset);
+    load(offset: offset, restore: restore);
   }
 
   Future<void> play(Entry entry) async {
@@ -135,8 +373,13 @@ class _LibraryState extends State<LibraryPage> {
     final message = await Navigator.push<String>(
       context,
       MaterialPageRoute(
-        builder: (_) =>
-            WatchPage(api: widget.api, entry: entry, rewind: rewind),
+        builder: (_) => WatchPage(
+          api: widget.api,
+          entry: entry,
+          rewind: rewind,
+          useRemoteKeys: widget.android,
+          mobile: widget.android && !remoteMode,
+        ),
       ),
     );
     opening = false;
@@ -148,13 +391,13 @@ class _LibraryState extends State<LibraryPage> {
         context,
       ).showSnackBar(SnackBar(content: Text(message)));
     }
-    load();
+    load(restore: entry.id, resume: area == _Area.cards);
   }
 
   void toggleRewind() async {
     setState(() => rewind = !rewind);
-    if (Platform.isAndroid) {
-      await androidRewind(rewind);
+    if (nativePreferences) {
+      await platformRewind(rewind);
       return;
     }
     try {
@@ -176,21 +419,27 @@ class _LibraryState extends State<LibraryPage> {
   Widget topBar() => Container(
     padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 13),
     decoration: const BoxDecoration(
-      border: Border(bottom: BorderSide(color: Colors.white10)),
+      color: panel,
+      border: Border(bottom: BorderSide(color: Color(0xffe1e8f8))),
     ),
     child: Row(
       children: [
-        const Icon(Icons.play_circle_fill_rounded, color: mint, size: 32),
+        const PlayMark(),
         const SizedBox(width: 9),
-        const Text(
-          'LitePlay',
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            letterSpacing: -.7,
+        const Expanded(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              'LitePlay',
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -.7,
+              ),
+            ),
           ),
         ),
-        const Spacer(),
         if (MediaQuery.sizeOf(context).width > 540) ...[
           Icon(
             Icons.circle,
@@ -198,8 +447,8 @@ class _LibraryState extends State<LibraryPage> {
             color: busy
                 ? muted
                 : error == null
-                ? mint
-                : Colors.orangeAccent,
+                ? const Color(0xff009880)
+                : const Color(0xffbb5e05),
           ),
           const SizedBox(width: 8),
           Text(
@@ -212,25 +461,51 @@ class _LibraryState extends State<LibraryPage> {
           ),
           const SizedBox(width: 20),
         ],
-        IconButton(
-          tooltip: '刷新',
-          onPressed: busy ? null : load,
-          icon: const Icon(Icons.refresh_rounded),
+        highlight(
+          area == _Area.toolbar && tool == 0,
+          IconButton(
+            tooltip: '刷新',
+            onPressed: busy ? null : load,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
         ),
-        PopupMenuButton<int>(
-          tooltip: '播放设置',
-          icon: const Icon(Icons.tune_rounded),
-          onSelected: (choice) =>
-              choice == 1 ? toggleRewind() : widget.onForget?.call(),
-          itemBuilder: (_) => [
-            CheckedPopupMenuItem(
-              value: 1,
-              checked: rewind,
-              child: const Text('续播时回退 3 秒'),
-            ),
-            if (widget.onForget != null)
-              const PopupMenuItem(value: 2, child: Text('忘记此服务器并重新配对')),
-          ],
+        highlight(
+          area == _Area.toolbar && tool == 1,
+          PopupMenuButton<int>(
+            key: settings,
+            tooltip: '播放设置',
+            icon: const Icon(Icons.tune_rounded),
+            onSelected: (choice) {
+              if (choice == 1) {
+                toggleRewind();
+              } else if (choice == 3) {
+                syncRemote();
+              } else {
+                widget.onForget?.call();
+              }
+            },
+            itemBuilder: (_) => [
+              CheckedPopupMenuItem(
+                value: 1,
+                checked: rewind,
+                child: const Text('续播时回退 3 秒'),
+              ),
+              if (widget.onSync != null)
+                PopupMenuItem(
+                  value: 3,
+                  child: Text(
+                    widget.api.configured
+                        ? (widget.api.outside ? '中转播放 · 同步设置' : '家庭直连 · 同步设置')
+                        : '同步远程播放',
+                  ),
+                ),
+              if (widget.onForget != null)
+                PopupMenuItem(
+                  value: 2,
+                  child: Text(widget.api.remote ? '忘记此服务器并重新配对' : '连接其他家庭服务器'),
+                ),
+            ],
+          ),
         ),
       ],
     ),
@@ -271,23 +546,36 @@ class _LibraryState extends State<LibraryPage> {
   Widget row(Entry entry) {
     final icon = entry.folder ? Icons.folder_rounded : Icons.movie_outlined;
     return Material(
-      color: Colors.transparent,
+      color: panel,
+      borderRadius: BorderRadius.circular(16),
       child: InkWell(
-        autofocus: widget.api.remote && recent.isEmpty && entry == items.first,
-        focusColor: const Color(0xff24594e),
+        autofocus:
+            !widget.android &&
+            widget.api.remote &&
+            recent.isEmpty &&
+            entry == items.first,
+        focusColor: focusBlue,
         borderRadius: BorderRadius.circular(12),
         onTap: () => entry.folder ? enter(entry) : play(entry),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-          decoration: const BoxDecoration(
-            border: Border(bottom: BorderSide(color: Colors.white10)),
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+
           child: Row(
             children: [
-              Icon(
-                icon,
-                color: entry.folder ? const Color(0xfff3c775) : muted,
-                size: 25,
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: entry.folder
+                      ? const Color(0xffe9eeff)
+                      : const Color(0xffdcf8f4),
+                  borderRadius: BorderRadius.circular(13),
+                ),
+                child: Icon(
+                  icon,
+                  color: entry.folder ? accentBlue : const Color(0xff007d76),
+                  size: 23,
+                ),
               ),
               const SizedBox(width: 16),
               Expanded(
@@ -306,7 +594,7 @@ class _LibraryState extends State<LibraryPage> {
               ],
               Icon(
                 entry.folder ? Icons.chevron_right : Icons.play_arrow_rounded,
-                color: entry.folder ? muted : mint,
+                color: entry.folder ? muted : accentBlue,
               ),
             ],
           ),
@@ -320,37 +608,50 @@ class _LibraryState extends State<LibraryPage> {
     slivers: [
       if (recent.isNotEmpty) ...[
         const SliverToBoxAdapter(
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(32, 24, 32, 14),
-            child: Text('继续观看', style: heading),
+          child: SizedBox(
+            height: sectionHeight,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: 32),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('继续观看', style: heading),
+              ),
+            ),
           ),
         ),
         SliverToBoxAdapter(
           child: SizedBox(
-            height: 164,
+            height: cardHeight,
             child: ListView.separated(
+              controller: cards,
               padding: margin,
               scrollDirection: Axis.horizontal,
               itemCount: recent.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 16),
-              itemBuilder: (_, i) => ResumeCard(
-                autofocus: widget.api.remote && i == 0,
-                data: recent[i],
-                onTap: () => play(recent[i].entry),
+              separatorBuilder: (_, _) => const SizedBox(width: gap),
+              itemBuilder: (_, i) => highlight(
+                area == _Area.cards && card == i,
+                ResumeCard(
+                  autofocus: !widget.android && widget.api.remote && i == 0,
+                  data: recent[i],
+                  onTap: () => play(recent[i].entry),
+                ),
               ),
             ),
           ),
         ),
       ],
       SliverToBoxAdapter(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(32, 26, 32, 10),
-          child: Row(
-            children: [
-              const Text('文件夹与视频', style: heading),
-              const SizedBox(width: 12),
-              Text('${items.length} 项', style: small),
-            ],
+        child: SizedBox(
+          height: sectionHeight,
+          child: Padding(
+            padding: margin,
+            child: Row(
+              children: [
+                const Text('文件夹与视频', style: heading),
+                const SizedBox(width: 12),
+                Text('${items.length} 项', style: small),
+              ],
+            ),
           ),
         ),
       ),
@@ -363,9 +664,13 @@ class _LibraryState extends State<LibraryPage> {
         ),
       SliverPadding(
         padding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
-        sliver: SliverList.builder(
+        sliver: SliverFixedExtentList.builder(
+          itemExtent: rowHeight,
           itemCount: items.length,
-          itemBuilder: (_, i) => row(items[i]),
+          itemBuilder: (_, i) => Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: highlight(area == _Area.files && index == i, row(items[i])),
+          ),
         ),
       ),
     ],
@@ -384,48 +689,61 @@ class _LibraryState extends State<LibraryPage> {
         const SingleActivator(LogicalKeyboardKey.backspace): () =>
             back(path.length - 1),
         const SingleActivator(LogicalKeyboardKey.f5): load,
+        if (Platform.isMacOS) ...{
+          const SingleActivator(LogicalKeyboardKey.keyR, meta: true): load,
+          const SingleActivator(LogicalKeyboardKey.arrowLeft, meta: true): () =>
+              back(path.length - 1),
+        },
       },
       child: Focus(
         autofocus: true,
+        focusNode: remoteFocus,
+        descendantsAreFocusable: !remoteMode,
+        onKeyEvent: widget.android ? remoteKey : null,
         child: Scaffold(
-          body: Column(
-            children: [
-              topBar(),
-              if (path.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
-                  child: breadcrumbs(),
-                ),
-              Expanded(
-                child: busy
-                    ? const Center(child: CircularProgressIndicator())
-                    : error != null
-                    ? Center(
-                        child: SingleChildScrollView(
-                          padding: margin,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(
-                                Icons.cloud_off_rounded,
-                                color: muted,
-                                size: 46,
-                              ),
-                              const SizedBox(height: 16),
-                              Text(error!, textAlign: TextAlign.center),
-                              const SizedBox(height: 16),
-                              FilledButton.icon(
-                                onPressed: load,
-                                icon: const Icon(Icons.refresh),
-                                label: const Text('重新连接'),
-                              ),
-                            ],
+          body: SafeArea(
+            child: Column(
+              children: [
+                topBar(),
+                if (path.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+                    child: breadcrumbs(),
+                  ),
+                Expanded(
+                  child: busy && error == null
+                      ? const Center(child: CircularProgressIndicator())
+                      : error != null
+                      ? Center(
+                          child: SingleChildScrollView(
+                            padding: margin,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.cloud_off_rounded,
+                                  color: muted,
+                                  size: 46,
+                                ),
+                                const SizedBox(height: 16),
+                                Text(error!, textAlign: TextAlign.center),
+                                const SizedBox(height: 16),
+                                highlight(
+                                  area == _Area.retry,
+                                  FilledButton.icon(
+                                    onPressed: busy ? null : load,
+                                    icon: const Icon(Icons.refresh),
+                                    label: const Text('重新连接'),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                      )
-                    : browser(),
-              ),
-            ],
+                        )
+                      : browser(),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -448,70 +766,63 @@ class ResumeCard extends StatelessWidget {
     final p = data.progress;
     final fraction = p.position / p.duration;
     return SizedBox(
-      width: 300,
+      width: _LibraryState.cardWidth,
       child: Material(
         clipBehavior: Clip.antiAlias,
         borderRadius: BorderRadius.circular(18),
         child: Ink(
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              colors: [Color(0xff214447), Color(0xff192733)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-          ),
+          decoration: const BoxDecoration(gradient: sky),
           child: InkWell(
             autofocus: autofocus,
-            focusColor: const Color(0xff337566),
+            focusColor: focusBlue,
             onTap: onTap,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.play_circle_fill_rounded,
-                        size: 35,
-                        color: mint,
-                      ),
-                      const Spacer(),
-                      Text(
-                        '${(100 * fraction).floor()}%',
+            child: CustomPaint(
+              painter: const Orbit(),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const PlayMark(size: 35),
+                        const Spacer(),
+                        Text(
+                          '${(100 * fraction).floor()}%',
+                          style: const TextStyle(
+                            color: accentBlue,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const Spacer(),
+                    Tooltip(
+                      message: data.entry.name,
+                      child: Text(
+                        data.entry.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          color: mint,
-                          fontWeight: FontWeight.bold,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 17,
                         ),
                       ),
-                    ],
-                  ),
-                  const Spacer(),
-                  Tooltip(
-                    message: data.entry.name,
-                    child: Text(
-                      data.entry.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 17,
-                      ),
                     ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    '${clock(p.position)}   /   ${clock(p.duration)}',
-                    style: const TextStyle(color: Colors.white70, fontSize: 13),
-                  ),
-                  const SizedBox(height: 12),
-                  LinearProgressIndicator(
-                    value: fraction,
-                    color: mint,
-                    backgroundColor: Colors.white12,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ],
+                    const SizedBox(height: 6),
+                    Text(
+                      '${clock(p.position)}   /   ${clock(p.duration)}',
+                      style: const TextStyle(color: muted, fontSize: 13),
+                    ),
+                    const SizedBox(height: 12),
+                    LinearProgressIndicator(
+                      value: fraction,
+                      color: accentBlue,
+                      backgroundColor: const Color(0xffc8d7f8),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

@@ -144,7 +144,7 @@ func TestGuardedAPI(t *testing.T) {
 	if accessRequest(a, "GET", "/continue", c.Token, "").Code != 200 {
 		t.Fatal("device not persistent")
 	}
-	stop, err := a.authorize(r)
+	_, stop, err := a.authorize(r)
 	check(t, err)
 	var out bytes.Buffer
 	a.console(strings.NewReader(fmt.Sprintf("devices\nrevoke %d\n", c.ID)), &out)

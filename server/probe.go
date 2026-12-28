@@ -155,7 +155,7 @@ func (s *server) plan(w http.ResponseWriter, r *http.Request, id string) {
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	p := probe(ctx, f, v)
-	if dir := filepath.Dir(v.path); dir != "." {
+	if dir := filepath.Dir(v.path); s.selected.Load().allows(dir, true) {
 		_ = s.db.QueryRowContext(ctx, "SELECT id FROM media WHERE library=? AND path=? AND kind='folder'", s.library, dir).Scan(&p.FolderID)
 	}
 	reply(w, 200, p)

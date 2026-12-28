@@ -227,10 +227,22 @@ async function paired() {
   try {
     const page = await browser.newPage({ hasTouch: true, viewport: { width: 820, height: 1080 } });
     await page.goto(origin);
+    await page.locator('#pair').waitFor();
+    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'light');
+    const preview = process.env.LITEPLAY_ADMIN_PREVIEW;
+    if (preview) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.screenshot({ path: path.join(preview, 'player-login.png') });
+    }
     await page.locator('#code').fill(process.env.LITEPLAY_TEST_CODE);
     await page.locator('#pair button').tap();
     await page.locator('.video').waitFor();
     assert.equal(await page.evaluate(() => document.cookie), '');
+    for (const width of [320, 390, 820]) {
+      await page.setViewportSize({ width, height: 844 });
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      if (preview && width === 390) await page.screenshot({ path: path.join(preview, 'player-mobile.png') });
+    }
     await page.reload();
     await page.locator('.video').tap();
     await page.waitForFunction(() => document.querySelector('video').currentTime > 0.5);

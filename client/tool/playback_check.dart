@@ -6,16 +6,24 @@ import 'package:liteplay/watch.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
-// 仅供 verify.ps1 在隔离的样本服务上执行，不打包到正式入口。
+// 仅供桌面验收脚本在隔离的样本服务上执行，不打包到正式入口。
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
-  if (args.length != 1 || !RegExp(r'^[a-f0-9]{32}$').hasMatch(args.single)) {
+  final marker = Platform.isMacOS
+      ? Platform.environment['LITEPLAY_TEST_MARKER']
+      : (args.length == 1 ? args.single : null);
+  if (marker == null || !RegExp(r'^[a-f0-9]{32}$').hasMatch(marker)) {
     exit(2);
   }
-  final marker = args.single;
   final result = File('${Directory.systemTemp.path}/liteplay-$marker.txt');
-  void log(String event) =>
+  void log(String event) {
+    if (Platform.isMacOS) {
+      stdout.writeln('LitePlayCheck $event');
+    } else {
       result.writeAsStringSync('$event\n', mode: FileMode.append, flush: true);
+    }
+  }
+
   log('start');
   final api = LibraryApi();
   final nav = GlobalKey<NavigatorState>();
@@ -124,6 +132,9 @@ Future<void> main(List<String> args) async {
     await Future<void>.delayed(const Duration(seconds: 1));
     api.close();
     log('pass');
+    if (Platform.isMacOS) {
+      await stdout.flush();
+    }
     exit(0);
   } catch (e) {
     log('failed ${e.runtimeType}');

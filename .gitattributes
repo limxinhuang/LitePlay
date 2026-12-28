@@ -1,0 +1,6 @@
+*.sh text eol=lf
+*.service text eol=lf
+*.swift text eol=lf
+*.pbxproj text eol=lf
+*.xcconfig text eol=lf
+Podfile text eol=lf

@@ -2,11 +2,17 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 )
+
+func driveError(err error) bool {
+	return errors.Is(err, syscall.EIO) || errors.Is(err, syscall.ENODEV) || errors.Is(err, syscall.ENXIO)
+}
 
 var formats = map[string]string{
 	".mkv": "video/x-matroska", ".mp4": "video/mp4", ".m4v": "video/mp4",
@@ -76,7 +82,11 @@ func inspectVideo(root *os.Root, path string) (*os.File, item, error) {
 		return nil, v, err
 	}
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil {
+		f.Close()
+		return nil, v, err
+	}
+	if !info.Mode().IsRegular() {
 		f.Close()
 		return nil, v, os.ErrInvalid
 	}
@@ -89,12 +99,37 @@ func inspectVideo(root *os.Root, path string) (*os.File, item, error) {
 	return f, v, nil
 }
 
-func readFolder(root *os.Root, path string) ([]item, error) {
+// 回收站可能包含已被用户删除的视频，不应出现在播放列表或继续观看中。
+func systemFolder(name string) bool {
+	switch strings.ToLower(name) {
+	case "$recycle.bin", "system volume information", "recycler", ".trashes", ".trash", ".spotlight-v100", ".fseventsd", "lost+found":
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(name), ".trash-")
+}
+
+func onMediaVolume(root *os.Root, f *os.File) bool {
+	base, err := root.Stat(".")
+	if err != nil {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && sameDevice(base, info)
+}
+
+func (scope *libraryScope) readFolder(root *os.Root, path string) ([]item, error) {
 	dir, err := openMember(root, path)
 	if err != nil {
 		return nil, err
 	}
 	defer dir.Close()
+	base, err := root.Stat(".")
+	if err != nil {
+		return nil, err
+	}
+	if scope.whole && !onMediaVolume(root, dir) {
+		return nil, os.ErrNotExist
+	}
 	entries, err := dir.ReadDir(-1)
 	if err != nil {
 		return nil, err
@@ -102,15 +137,28 @@ func readFolder(root *os.Root, path string) ([]item, error) {
 	list := []item{}
 	for _, entry := range entries {
 		name := entry.Name()
+		if scope.whole && path == "." && systemFolder(name) {
+			continue
+		}
 		rel := filepath.Join(path, name)
 		if entry.IsDir() {
 			info, err := root.Lstat(rel)
-			if err == nil && info.IsDir() {
+			if driveError(err) {
+				return nil, err
+			}
+			if err == nil && info.IsDir() && (!scope.whole || sameDevice(base, info)) {
 				list = append(list, item{Kind: "folder", path: rel, Name: name, mtime: info.ModTime().UnixNano()})
 			}
 		} else if entry.Type().IsRegular() && mediaType(name) != "" {
 			f, v, err := inspectVideo(root, rel)
+			if driveError(err) {
+				return nil, err
+			}
 			if err != nil {
+				continue
+			}
+			if scope.whole && !onMediaVolume(root, f) {
+				f.Close()
 				continue
 			}
 			f.Close()

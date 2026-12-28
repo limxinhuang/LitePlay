@@ -13,6 +13,15 @@ import (
 )
 
 const schema = `
+CREATE TABLE IF NOT EXISTS library_scope (
+ library TEXT PRIMARY KEY NOT NULL,
+ directory TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS library_sources (
+ library TEXT NOT NULL REFERENCES library_scope(library) ON DELETE CASCADE,
+ directory TEXT NOT NULL,
+ PRIMARY KEY(library, directory)
+);
 CREATE TABLE IF NOT EXISTS media (
  id TEXT PRIMARY KEY NOT NULL DEFAULT (lower(hex(randomblob(16)))),
  library TEXT NOT NULL,
@@ -32,6 +41,13 @@ CREATE TABLE IF NOT EXISTS progress (
  completed INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS progress_recent ON progress(updated_at DESC);
+CREATE TABLE IF NOT EXISTS hls_index (
+ media_id TEXT PRIMARY KEY NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+ video_track INTEGER NOT NULL,
+ start_sec REAL NOT NULL,
+ duration_ms INTEGER NOT NULL,
+ cuts BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS devices (
  id INTEGER PRIMARY KEY,
  library TEXT NOT NULL,
@@ -107,6 +123,9 @@ func (s *server) index(items []item) error {
 func (s *server) lookup(id, kind string) (item, error) {
 	v := item{ID: id, Kind: kind}
 	err := s.db.QueryRow(`SELECT path,size_bytes,mtime_ns,file_key FROM media WHERE library=? AND id=? AND kind=?`, s.library, id, kind).Scan(&v.path, &v.Size, &v.mtime, &v.key)
+	if err == nil && !s.selected.Load().allows(v.path, kind == "folder") {
+		return item{}, sql.ErrNoRows
+	}
 	v.Name = filepath.Base(v.path)
 	return v, err
 }
@@ -142,9 +161,13 @@ func (s *server) playback(id string, u *update) (progress, error) {
 		return p, err
 	}
 	defer tx.Rollback()
-	err = tx.QueryRow(`SELECT coalesce(position_ms,0),coalesce(duration_ms,0),coalesce(revision,0),
+	var path string
+	err = tx.QueryRow(`SELECT m.path,coalesce(position_ms,0),coalesce(duration_ms,0),coalesce(revision,0),
    coalesce(updated_at,0),coalesce(completed,0) FROM media m LEFT JOIN progress ON media_id=m.id
-   WHERE m.id=? AND m.library=? AND m.kind='video'`, id, s.library).Scan(&p.Position, &p.Duration, &p.Revision, &p.Updated, &p.Completed)
+   WHERE m.id=? AND m.library=? AND m.kind='video'`, id, s.library).Scan(&path, &p.Position, &p.Duration, &p.Revision, &p.Updated, &p.Completed)
+	if err == nil && !s.selected.Load().allows(path, false) {
+		return p, sql.ErrNoRows
+	}
 	if err != nil || u == nil {
 		return p, err
 	}
@@ -175,10 +198,14 @@ func (s *server) recent() ([]progress, error) {
 	}
 	defer rows.Close()
 	list := []progress{}
+	scope := s.selected.Load()
 	for rows.Next() {
 		var p progress
 		if err := rows.Scan(&p.ID, &p.Name, &p.Position, &p.Duration, &p.Revision, &p.Updated); err != nil {
 			return nil, err
+		}
+		if !scope.allows(p.Name, false) {
+			continue
 		}
 		p.Name = filepath.Base(p.Name)
 		list = append(list, p)

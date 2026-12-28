@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -78,10 +79,42 @@ func keyframes(ctx context.Context, f *os.File, p playbackPlan) ([]int64, error)
 		}
 	}
 	cuts = append(cuts, p.Duration)
+	if !validCuts(cuts, p.Duration) {
+		return nil, errFormat
+	}
+	return cuts, nil
+}
+
+func validCuts(cuts []int64, duration int64) bool {
+	if duration <= 0 || duration > 24*60*60*1000 || len(cuts) < 2 || cuts[0] != 0 || cuts[len(cuts)-1] != duration {
+		return false
+	}
 	for i := 1; i < len(cuts); i++ {
-		if cuts[i]-cuts[i-1] > 30000 {
-			return nil, errFormat
+		if cuts[i] <= cuts[i-1] || cuts[i]-cuts[i-1] > 30000 {
+			return false
 		}
+	}
+	return true
+}
+
+// 只持久化已验证的毫秒边界。缓存不可用时照常生成，不影响原片直传。
+func (s *server) segmentCuts(ctx context.Context, id string, f *os.File, p playbackPlan) ([]int64, error) {
+	var raw []byte
+	var cuts []int64
+	err := s.db.QueryRowContext(ctx, `SELECT cuts FROM hls_index
+		WHERE media_id=? AND video_track=? AND start_sec=? AND duration_ms=? AND length(cuts)<=131072`,
+		id, p.Video.Index, p.start, p.Duration).Scan(&raw)
+	if err == nil && json.Unmarshal(raw, &cuts) == nil && validCuts(cuts, p.Duration) {
+		return cuts, nil
+	}
+	cuts, err = keyframes(ctx, f, p)
+	if err != nil {
+		return nil, err
+	}
+	raw, err = json.Marshal(cuts)
+	if err == nil {
+		_, _ = s.db.ExecContext(ctx, `INSERT OR REPLACE INTO hls_index(media_id,video_track,start_sec,duration_ms,cuts)
+			VALUES(?,?,?,?,?)`, id, p.Video.Index, p.start, p.Duration, raw)
 	}
 	return cuts, nil
 }
@@ -165,7 +198,8 @@ func remux(ctx context.Context, f *os.File, p playbackPlan, audio int, start, en
 	}
 	return fragment(b)
 }
-func (c *compatibility) load(ctx context.Context, f *os.File, v item, parts []string) ([]byte, string, int) {
+func (s *server) loadCompatible(ctx context.Context, f *os.File, v item, parts []string) ([]byte, string, int) {
+	c := &s.compat
 	if c.id != v.ID {
 		p := probe(ctx, f, v)
 		if p.Mode == "unsupported" || p.Video.Codec == "" {
@@ -192,7 +226,7 @@ func (c *compatibility) load(ctx context.Context, f *os.File, v item, parts []st
 		return nil, "", 400
 	}
 	if len(c.cuts) == 0 {
-		cuts, err := keyframes(ctx, f, p)
+		cuts, err := s.segmentCuts(ctx, v.ID, f, p)
 		if err != nil {
 			return nil, "", 422
 		}
@@ -251,7 +285,7 @@ func (s *server) compatible(w http.ResponseWriter, r *http.Request) {
 	data, mime, status := func() ([]byte, string, int) {
 		defer func() { <-remuxSlot }()
 		defer s.compat.resetTimer()
-		return s.compat.load(ctx, f, v, parts)
+		return s.loadCompatible(ctx, f, v, parts)
 	}()
 	if ctx.Err() != nil {
 		fail(w, 504)

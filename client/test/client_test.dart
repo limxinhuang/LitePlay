@@ -8,6 +8,9 @@ import 'package:http/testing.dart';
 import 'package:liteplay/api.dart';
 import 'package:liteplay/engine.dart';
 import 'package:liteplay/main.dart';
+import 'package:liteplay/mobile_player.dart';
+import 'package:liteplay/library.dart';
+import 'package:liteplay/pairing.dart';
 import 'package:liteplay/session.dart';
 import 'package:liteplay/watch.dart';
 import 'package:material_ui/material_ui.dart';
@@ -16,6 +19,499 @@ http.Response json(Object data, [int code = 200]) =>
     http.Response.bytes(utf8.encode(jsonEncode(data)), code);
 
 void main() {
+  testWidgets('家庭直连与远程测速、缓冲时长和重试次数在窄屏可见', (t) async {
+    t.view.physicalSize = const Size(320, 568);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    for (final n in [0, 2]) {
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: RemoteMeter(
+              outside: n == 0,
+              mbps: 2.346,
+              bufferedMs: 12340,
+              retry: n,
+              stats: (
+                requests: 123,
+                cancels: 10,
+                hits: 987,
+                reads: 1234,
+                retries: 12,
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('2.35 Mbps'), findsOneWidget);
+      expect(find.text('缓冲 12.3 秒'), findsOneWidget);
+      expect(find.text('请求 123 · 取消 10 · 命中 987/1234 · 重试 12'), findsOneWidget);
+      expect(find.text(n == 0 ? '远程' : '家庭直连'), findsOneWidget);
+      expect(find.text('重连 2/3'), n == 0 ? findsNothing : findsOneWidget);
+      expect(t.takeException(), isNull);
+    }
+  });
+  testWidgets('系统深色模式下配对页仍为亮色，小屏可滚动至配对按钮', (t) async {
+    t.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+    addTearDown(t.platformDispatcher.clearPlatformBrightnessTestValue);
+    t.view.physicalSize = const Size(320, 568);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    const device = MethodChannel('liteplay/device');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(device, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(device, null));
+    await t.pumpWidget(const LitePlay(api: null));
+    await t.pumpAndSettle();
+    final context = t.element(find.text('连接家庭媒体库'));
+    expect(Theme.of(context).brightness, Brightness.light);
+    await t.ensureVisible(find.text('配对并进入'));
+    await t.pumpAndSettle();
+    expect(find.text('配对并进入').hitTestable(), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  Finder selected(String text) => find.descendant(
+    of: find.byKey(const ValueKey('remote-selection')),
+    matching: find.text(text),
+  );
+
+  Future<void> key(WidgetTester t, LogicalKeyboardKey k) async {
+    await t.sendKeyEvent(k);
+    await t.pumpAndSettle();
+  }
+
+  const up = LogicalKeyboardKey.arrowUp,
+      down = LogicalKeyboardKey.arrowDown,
+      left = LogicalKeyboardKey.arrowLeft,
+      right = LogicalKeyboardKey.arrowRight;
+
+  testWidgets('电视异步加载后获得焦点，遥控器滚动长目录并找回上次位置', (t) async {
+    final wait = Completer<void>();
+    final api = LibraryApi.lan(
+      '10.0.0.1',
+      token: 'x' * 43,
+      client: MockClient((r) async {
+        await wait.future;
+        if (r.url.path == '/continue') return json({'items': []});
+        final folder = r.url.queryParameters['id'];
+        return json({
+          'items': folder == null
+              ? [
+                  for (var i = 0; i < 50; i++)
+                    {'name': '目录 $i', 'id': '$i', 'kind': 'folder'},
+                ]
+              : [
+                  {'name': '第 $folder 集', 'kind': 'video', 'id': 'film'},
+                ],
+        });
+      }),
+    );
+    await t.pumpWidget(
+      MaterialApp(home: LibraryPage(api: api, android: true, television: true)),
+    );
+    await t.pump();
+    wait.complete();
+    await t.pumpAndSettle();
+    expect(selected('目录 0'), findsOneWidget);
+    for (var i = 0; i < 19; i++) {
+      await key(t, down);
+    }
+    expect(selected('目录 19').hitTestable(), findsOneWidget);
+    await key(t, LogicalKeyboardKey.select);
+    expect(selected('第 19 集'), findsOneWidget);
+    await key(t, left);
+    expect(selected('目录 19').hitTestable(), findsOneWidget);
+    await key(t, up);
+    await key(t, right);
+    expect(selected('第 18 集'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(selected('目录 18').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('电视兼容未上报电视模式，横向继续观看与设置菜单不抢键', (t) async {
+    final api = LibraryApi(
+      client: MockClient((r) async {
+        if (r.url.path == '/continue') {
+          return json({
+            'items': [
+              for (var i = 0; i < 6; i++)
+                {
+                  'id': '$i',
+                  'name': '续播 $i',
+                  'position_ms': 100,
+                  'duration_ms': 1000,
+                  'revision': 1,
+                },
+            ],
+          });
+        }
+        return json({
+          'items': [
+            {'id': 'd', 'name': '剧集', 'kind': 'folder'},
+          ],
+        });
+      }),
+    );
+    await t.pumpWidget(MaterialApp(home: LibraryPage(api: api, android: true)));
+    await t.pumpAndSettle();
+    for (var i = 0; i < 5; i++) {
+      await key(t, right);
+    }
+    expect(selected('续播 5').hitTestable(), findsOneWidget);
+    await key(t, left);
+    await key(t, down);
+    expect(selected('剧集'), findsOneWidget);
+    await key(t, up);
+    expect(selected('续播 4').hitTestable(), findsOneWidget);
+    await key(t, up);
+    await key(t, right);
+    await key(t, LogicalKeyboardKey.enter);
+    expect(find.text('续播时回退 3 秒'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await key(t, down);
+    expect(selected('续播 4'), findsOneWidget);
+  });
+
+  testWidgets('电视离线时可用遥控确认重连，空目录可退回', (t) async {
+    var offline = true;
+    final api = LibraryApi(
+      client: MockClient((r) async {
+        if (offline) return json({}, 503);
+        if (r.url.path == '/continue' || r.url.queryParameters['id'] != null) {
+          return json({'items': []});
+        }
+        return json({
+          'items': [
+            {'name': '空目录', 'id': 'd', 'kind': 'folder'},
+          ],
+        });
+      }),
+    );
+    await t.pumpWidget(
+      MaterialApp(home: LibraryPage(api: api, android: true, television: true)),
+    );
+    await t.pumpAndSettle();
+    expect(selected('重新连接'), findsOneWidget);
+    offline = false;
+    await key(t, LogicalKeyboardKey.select);
+    expect(selected('空目录'), findsOneWidget);
+    await key(t, LogicalKeyboardKey.enter);
+    expect(find.textContaining('还没有视频'), findsOneWidget);
+    await key(t, left);
+    expect(selected('空目录'), findsOneWidget);
+  });
+  final surface = find.byKey(const ValueKey('phone-video'));
+  Future<FakeEngine> phone(
+    WidgetTester t,
+    List<MethodCall> calls, {
+    FutureOr<double> Function(double?)? volume,
+  }) async {
+    await t.binding.setSurfaceSize(const Size(360, 720));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    const channel = MethodChannel('liteplay/device');
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (call.method == 'mediaVolume') {
+        return volume!(call.arguments as double?);
+      }
+      return call.method == 'brightness' ? .4 : null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final player = FakeEngine();
+    final api = LibraryApi(
+      client: MockClient((req) async {
+        if (req.method == 'HEAD') return http.Response('', 200);
+        return json({
+          'position_ms': 30000,
+          'duration_ms': 60000,
+          'revision': 1,
+        });
+      }),
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute<String>(
+                builder: (_) => WatchPage(
+                  api: api,
+                  entry: const Entry('x', '用来验证手机播放器手势的长文件名.mkv'),
+                  mobile: true,
+                  rewind: false,
+                  createEngine: () => player,
+                ),
+              ),
+            ),
+            child: const Text('媒体库'),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('媒体库'));
+    await t.pumpAndSettle();
+    return player;
+  }
+
+  testWidgets('手机单击切换控件，双击暂停和恢复，三秒自动隐藏', (t) async {
+    final player = await phone(t, []);
+    await t.pump(const Duration(seconds: 4));
+    expect(find.byTooltip('全屏'), findsNothing);
+    await t.tap(surface);
+    await t.pump(const Duration(milliseconds: 400));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('全屏'), findsOneWidget);
+    expect(player.playing, isTrue);
+    for (final playing in [false, true]) {
+      await t.tap(surface);
+      await t.pump(const Duration(milliseconds: 90));
+      await t.tap(surface);
+      await t.pumpAndSettle();
+      expect(player.playing, playing);
+      await t.pump(const Duration(milliseconds: 400));
+    }
+    expect(player.seeks, isEmpty);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+  });
+
+  testWidgets('手机横滑预览，抬手只跳一次，取消不跳，首尾限位', (t) async {
+    final player = await phone(t, []);
+    final drag = await t.startGesture(const Offset(100, 360));
+    await drag.moveBy(const Offset(90, 3));
+    await t.pump();
+    expect(player.seeks, isEmpty);
+    expect(find.textContaining('00:45'), findsWidgets);
+    await drag.up();
+    await t.pumpAndSettle();
+    expect(player.seeks, [45000]);
+    final cancel = await t.startGesture(const Offset(100, 360));
+    await cancel.moveBy(const Offset(75, 0));
+    await cancel.cancel();
+    await t.pumpAndSettle();
+    expect(player.seeks, [45000]);
+    await t.dragFrom(const Offset(300, 360), const Offset(-295, 0));
+    await t.pumpAndSettle();
+    await t.dragFrom(const Offset(20, 360), const Offset(400, 0));
+    await t.pumpAndSettle();
+    expect(player.seeks, [45000, 0, 60000]);
+    expect(player.volume, 50);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+  });
+
+  testWidgets('手机左侧调窗口亮度并还原，不触发音量', (t) async {
+    final calls = <MethodCall>[];
+    final player = await phone(t, calls);
+    final gesture = await t.startGesture(const Offset(80, 360));
+    await gesture.moveBy(const Offset(1, -126));
+    await t.pump();
+    expect(find.textContaining('亮度'), findsOneWidget);
+    expect(calls.last.method, 'setBrightness');
+    expect(calls.last.arguments, closeTo(.65, .001));
+    await gesture.up();
+    expect(player.volume, 50);
+    await t.dragFrom(const Offset(80, 200), const Offset(1, 400));
+    await t.pumpAndSettle();
+    expect(calls.last.arguments, .05);
+    expect(calls.where((c) => c.method == 'mediaVolume'), isEmpty);
+    expect(player.seeks, isEmpty);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(calls.last.method, 'setBrightness');
+    expect(calls.last.arguments, isNull);
+  });
+
+  testWidgets('手机右侧从系统 60% 上调到 80%，按机身键后从新档位起滑', (t) async {
+    final calls = <MethodCall>[];
+    var steps = 9, origin = 0;
+    final player = await phone(
+      t,
+      calls,
+      volume: (delta) {
+        if (delta == null) {
+          origin = steps;
+        } else {
+          steps = (origin + 15 * delta).round().clamp(0, 15);
+        }
+        return steps / 15;
+      },
+    );
+    final drag = await t.startGesture(const Offset(280, 360));
+    await drag.moveBy(const Offset(0, -100.8));
+    await t.pumpAndSettle();
+    expect(origin, 9);
+    expect(steps, 12);
+    expect(find.text('媒体音量  80%'), findsOneWidget);
+    await drag.up();
+    await t.pump();
+    steps = 6;
+    await t.dragFrom(const Offset(280, 360), const Offset(0, 100.8));
+    await t.pumpAndSettle();
+    expect(origin, 6);
+    expect(steps, 3);
+    expect(
+      calls.where((c) => c.method == 'mediaVolume' && c.arguments == null),
+      hasLength(2),
+    );
+    expect(player.volume, 50);
+    expect(player.seeks, isEmpty);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(steps, 3);
+  });
+
+  testWidgets('系统限音时显示实际档位，松手后迟到的音量回调不重开提示', (t) async {
+    final lateReply = Completer<double>();
+    bool delay = false;
+    final player = await phone(
+      t,
+      [],
+      volume: (delta) {
+        if (delta == null) return .6;
+        return delay ? lateReply.future : 10 / 15;
+      },
+    );
+    final drag = await t.startGesture(const Offset(280, 500));
+    await drag.moveBy(const Offset(0, -250));
+    await t.pumpAndSettle();
+    expect(find.text('媒体音量  67%'), findsOneWidget);
+    delay = true;
+    await drag.moveBy(const Offset(0, -40));
+    await drag.up();
+    lateReply.complete(.8);
+    await t.pumpAndSettle();
+    expect(find.textContaining('媒体音量'), findsNothing);
+    expect(player.volume, 50);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+  });
+
+  testWidgets('系统拒绝音量操作时提示使用机身键，不私自改变播放器增益', (t) async {
+    final player = await phone(
+      t,
+      [],
+      volume: (_) => throw PlatformException(code: 'fixed'),
+    );
+    final drag = await t.startGesture(const Offset(280, 360));
+    await drag.moveBy(const Offset(0, -80));
+    await t.pumpAndSettle();
+    expect(find.textContaining('请使用机身音量键'), findsOneWidget);
+    expect(player.volume, 50);
+    await drag.up();
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+  });
+
+  testWidgets('手机全屏横竖切换不重开视频，第一次返回退出全屏，第二次离开', (t) async {
+    final calls = <MethodCall>[];
+    final player = await phone(t, calls);
+    player.position = 41234;
+    await t.tap(find.byTooltip('全屏'));
+    await t.binding.setSurfaceSize(const Size(720, 360));
+    await t.pumpAndSettle();
+    expect(calls.last.method, 'fullscreen');
+    expect(calls.last.arguments, true);
+    expect(find.byTooltip('退出全屏'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.binding.setSurfaceSize(const Size(360, 720));
+    await t.pumpAndSettle();
+    expect(calls.last.arguments, false);
+    expect(player.position, 41234);
+    expect(player.playing, isTrue);
+    expect(find.byTooltip('全屏'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('媒体库'), findsOneWidget);
+  });
+
+  testWidgets('Mac 默认连接本机，可进入配对界面并切回本机', (t) async {
+    const channel = MethodChannel('liteplay/device');
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await t.pumpWidget(const MaterialApp(home: PairingPage(allowLocal: true)));
+    await t.pumpAndSettle();
+    expect(t.widget<LibraryPage>(find.byType(LibraryPage)).api.remote, isFalse);
+    await t.tap(find.byTooltip('播放设置'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('连接其他家庭服务器'));
+    await t.pumpAndSettle();
+    expect(find.text('Mac'), findsOneWidget);
+    await t.tap(find.text('连接这台 Mac 上的服务'));
+    await t.pumpAndSettle();
+    expect(t.widget<LibraryPage>(find.byType(LibraryPage)).api.remote, isFalse);
+  });
+
+  testWidgets('Mac 恢复钥匙串中的局域网凭据，忘记后允许本机连接', (t) async {
+    const channel = MethodChannel('liteplay/device');
+    final messenger = t.binding.defaultBinaryMessenger;
+    bool forgot = false;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'read') {
+        return jsonEncode({'ip': '192.168.2.5', 'token': 'x' * 43});
+      }
+      if (call.method == 'forget') forgot = true;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await t.pumpWidget(const MaterialApp(home: PairingPage(allowLocal: true)));
+    await t.pumpAndSettle();
+    final api = t.widget<LibraryPage>(find.byType(LibraryPage)).api;
+    expect(api.remote, isTrue);
+    expect(api.headers['Authorization'], 'Bearer ${'x' * 43}');
+    await t.tap(find.byTooltip('播放设置'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('忘记此服务器并重新配对'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('忘记'));
+    await t.pumpAndSettle();
+    expect(forgot, isTrue);
+    expect(find.text('连接这台 Mac 上的服务'), findsOneWidget);
+  });
+
+  testWidgets('媒体盘离线只重试当前目录，重连恢复并停止轮询', (t) async {
+    var attempts = 0;
+    final api = LibraryApi(
+      client: MockClient((req) async {
+        if (req.url.path == '/continue') return json({'items': []});
+        if (req.url.queryParameters['id'] == null) {
+          return json({
+            'items': [
+              {'name': '目录', 'kind': 'folder', 'id': 'dir'},
+            ],
+          });
+        }
+        expect(req.url.queryParameters['id'], 'dir');
+        if (++attempts < 3) return json({}, 503);
+        return json({
+          'items': [
+            {'name': '重新挂载.mkv', 'kind': 'video', 'id': 'ok'},
+          ],
+        });
+      }),
+    );
+    await t.pumpWidget(LitePlay(api: api));
+    await t.pumpAndSettle();
+    await t.tap(find.text('目录'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('自动刷新'), findsOneWidget);
+    for (var i = 0; i < 2; i++) {
+      await t.pump(const Duration(seconds: 5));
+      await t.pumpAndSettle();
+    }
+    expect(find.text('重新挂载.mkv'), findsOneWidget);
+    await t.pump(const Duration(seconds: 10));
+    expect(attempts, 3);
+  });
   test('只接受私网 IPv4 地址，配对完成后用请求头鉴权', () async {
     for (final input in [
       '8.8.8.8',
@@ -95,6 +591,7 @@ void main() {
               MaterialPageRoute<String>(
                 builder: (_) => WatchPage(
                   entry: const Entry('video', '家庭影院.mkv'),
+                  useRemoteKeys: true,
                   api: api,
                   rewind: true,
                   createEngine: () => engine,
@@ -381,6 +878,7 @@ class FakeEngine extends PlaybackEngine {
 
   @override
   int position = 0;
+  final seeks = <int>[];
   @override
   int duration = 60000;
   @override
@@ -409,6 +907,7 @@ class FakeEngine extends PlaybackEngine {
 
   @override
   Future<void> seek(int ms) async {
+    seeks.add(ms);
     position = ms;
     notifyListeners();
   }

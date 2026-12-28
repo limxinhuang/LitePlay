@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -24,33 +26,75 @@ import (
 const codeTTL = 2 * time.Minute
 const guesses = 5
 
-// 只挂载到局域网监听器。授权检查和撤销共享锁，流传输不持锁。
+// 两个监听器共用管理状态。播放鉴权只挂载到局域网监听器。
 type access struct {
-	host      string
-	s         *server
-	now       func() time.Time
-	mu        sync.Mutex
-	code      string
-	expires   time.Time
-	remaining int
-	revoked   map[int64]chan struct{}
+	route      atomic.Pointer[remoteInfo]
+	consoleURL string
+	host       string
+	s          *server
+	now        func() time.Time
+	started    time.Time
+	mu         sync.Mutex
+	pairCode   challenge
+	paired     bool
+	adminCode  challenge
+	session    [32]byte
+	until      time.Time
+	revoked    map[int64]chan struct{}
+	seen       map[int64]int64
+	traffic    playMeter
+	monitor    hostMonitor
+	smartBusy  sync.Mutex
 }
 
 func newAccess(s *server) *access {
-	return &access{s: s, now: time.Now, revoked: make(map[int64]chan struct{})}
+	return &access{s: s, now: time.Now, started: time.Now(), revoked: make(map[int64]chan struct{}), seen: make(map[int64]int64)}
+}
+
+// 设备配对和管理登录分别使用独立的一次性码，调用时持有 access.mu。
+type challenge struct {
+	code       string
+	expires    time.Time
+	remaining  int
+	generation uint64
+}
+
+func (c *challenge) issue(now time.Time, digits int) (string, error) {
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(math.Pow10(digits))))
+	if err != nil {
+		return "", err
+	}
+	c.code = fmt.Sprintf("%0*d", digits, n)
+	c.expires = now.Add(codeTTL)
+	c.remaining = guesses
+	c.generation++
+	return c.code, nil
+}
+
+func (c *challenge) consume(now time.Time, code string) int {
+	if c.code == "" || !now.Before(c.expires) {
+		return 401
+	}
+	if c.remaining <= 0 {
+		return 429
+	}
+	if subtle.ConstantTimeCompare([]byte(code), []byte(c.code)) != 1 {
+		c.remaining--
+		return 401
+	}
+	c.code = ""
+	return 200
 }
 
 func (a *access) issue() (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
-	if err != nil {
-		return "", err
-	}
-	a.code = fmt.Sprintf("%06d", n)
-	a.expires = a.now().Add(codeTTL)
-	a.remaining = guesses
-	return a.code, nil
+	return a.issueLocked()
+}
+
+func (a *access) issueLocked() (string, error) {
+	a.paired = false
+	return a.pairCode.issue(a.now(), 6)
 }
 
 func validName(name string) bool {
@@ -91,23 +135,15 @@ func (a *access) pair(w http.ResponseWriter, r *http.Request) {
 		reply(w, 201, map[string]any{"device_id": id})
 		return
 	}
-	reply(w, 201, map[string]any{"device_id": id, "token": token})
+	reply(w, 201, map[string]any{"device_id": id, "token": token, "relay": a.route.Load()})
 }
 
 func (a *access) exchange(name, code string) (int64, string, int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.code == "" || !a.now().Before(a.expires) {
-		return 0, "", 401
+	if status := a.pairCode.consume(a.now(), code); status != 200 {
+		return 0, "", status
 	}
-	if a.remaining <= 0 {
-		return 0, "", 429
-	}
-	if subtle.ConstantTimeCompare([]byte(code), []byte(a.code)) != 1 {
-		a.remaining--
-		return 0, "", 401
-	}
-	a.code = ""
 	var secret [32]byte
 	rand.Read(secret[:])
 	token := base64.RawURLEncoding.EncodeToString(secret[:])
@@ -118,10 +154,11 @@ func (a *access) exchange(name, code string) (int64, string, int) {
 	if err != nil {
 		return 0, "", 500
 	}
+	a.paired = true
 	return id, token, 201
 }
 
-func (a *access) authorize(r *http.Request) (<-chan struct{}, error) {
+func (a *access) authorize(r *http.Request) (int64, <-chan struct{}, error) {
 	auth := r.Header.Values("Authorization")
 	if len(auth) == 0 {
 		if c, err := r.Cookie(browserCookie); err == nil {
@@ -129,11 +166,11 @@ func (a *access) authorize(r *http.Request) (<-chan struct{}, error) {
 		}
 	}
 	if len(auth) != 1 {
-		return nil, sql.ErrNoRows
+		return 0, nil, sql.ErrNoRows
 	}
 	scheme, token, ok := strings.Cut(auth[0], " ")
 	if !ok || !strings.EqualFold(scheme, "Bearer") || len(token) != 43 {
-		return nil, sql.ErrNoRows
+		return 0, nil, sql.ErrNoRows
 	}
 	digest := sha256.Sum256([]byte(token))
 	a.mu.Lock()
@@ -142,12 +179,13 @@ func (a *access) authorize(r *http.Request) (<-chan struct{}, error) {
 	err := a.s.db.QueryRowContext(r.Context(), `SELECT id FROM devices WHERE library=? AND digest=? AND revoked_at IS NULL`,
 		a.s.library, digest[:]).Scan(&id)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	if a.revoked[id] == nil {
 		a.revoked[id] = make(chan struct{})
 	}
-	return a.revoked[id], nil
+	a.seen[id] = a.now().UnixMilli()
+	return id, a.revoked[id], nil
 }
 
 func (a *access) revoke(id int64) bool {
@@ -166,6 +204,8 @@ func (a *access) revoke(id int64) bool {
 		close(stop)
 		delete(a.revoked, id)
 	}
+	delete(a.seen, id)
+	a.traffic.forget(id)
 	return true
 }
 
@@ -191,7 +231,15 @@ func (a *access) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403)
 		return
 	}
-	if servePage(w, r) {
+	if a.consoleURL != "" && (r.URL.Path == "/admin" || strings.HasPrefix(r.URL.Path, "/admin/")) {
+		if r.Method == "GET" && (r.URL.Path == "/admin" || r.URL.Path == "/admin/") {
+			http.Redirect(w, r, a.consoleURL, http.StatusSeeOther)
+		} else {
+			fail(w, 403)
+		}
+		return
+	}
+	if a.serveAdmin(w, r) || servePage(w, r) {
 		return
 	}
 	if r.Method == "POST" && (r.URL.Path == "/web/pair" || r.URL.Path == "/web/forget") {
@@ -211,7 +259,7 @@ func (a *access) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.pair(w, r)
 		return
 	}
-	stop, err := a.authorize(r)
+	id, stop, err := a.authorize(r)
 	if errors.Is(err, sql.ErrNoRows) {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		fail(w, 401)
@@ -225,53 +273,90 @@ func (a *access) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403)
 		return
 	}
-	a.s.ServeHTTP(guardedWriter{w, stop}, r)
+	if r.Method == "GET" && r.URL.Path == "/remote-info" && r.Header.Get("Authorization") != "" {
+		reply(w, 200, map[string]any{"relay": a.route.Load()})
+		return
+	}
+	a.servePlayback(w, r, id, stop)
 }
 
 func (a *access) list(out io.Writer) error {
-	rows, err := a.s.db.Query("SELECT id,name,created_at FROM devices WHERE library=? AND revoked_at IS NULL ORDER BY id", a.s.library)
+	devices, err := a.devices()
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 	fmt.Fprintln(out, "设备编号  配对时间  名称")
-	for rows.Next() {
-		var id, ms int64
-		var name string
-		if err = rows.Scan(&id, &name, &ms); err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "%d  %s  %q\n", id, time.UnixMilli(ms).Format("2006-01-02 15:04"), name)
+	for _, d := range devices {
+		fmt.Fprintf(out, "%d  %s  %q\n", d.ID, time.UnixMilli(d.Created).Format("2006-01-02 15:04"), d.Name)
 	}
-	return rows.Err()
+	return nil
 }
 
-// 仅通过服务端标准输入管理，无网络管理接口。
+type device struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	Created int64  `json:"created_at"`
+	Seen    int64  `json:"last_seen"`
+}
+
+func (a *access) devices() ([]device, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rows, err := a.s.db.Query("SELECT id,name,created_at FROM devices WHERE library=? AND revoked_at IS NULL ORDER BY id", a.s.library)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []device{}
+	for rows.Next() {
+		var d device
+		if err = rows.Scan(&d.ID, &d.Name, &d.Created); err != nil {
+			return nil, err
+		}
+		d.Seen = a.seen[d.ID]
+		items = append(items, d)
+	}
+	return items, rows.Err()
+}
+
+// 前台终端和 Linux 本机管理命令共用同一套配对及撤销逻辑。
+func (a *access) command(args []string, out io.Writer) error {
+	switch {
+	case len(args) == 1 && args[0] == "admin":
+		a.mu.Lock()
+		code, err := a.adminCode.issue(a.now(), 8)
+		a.mu.Unlock()
+		if err != nil {
+			return errors.New("生成管理码失败")
+		}
+		fmt.Fprintf(out, "一次性管理码 %s，2 分钟内有效，仅用于 /admin/ 登录。\n", code)
+	case len(args) == 1 && args[0] == "pair":
+		code, err := a.issue()
+		if err != nil {
+			return errors.New("生成失败")
+		}
+		fmt.Fprintf(out, "一次性配对码 %s，2 分钟内有效，最多试错 5 次。\n", code)
+	case len(args) == 1 && args[0] == "devices":
+		if a.list(out) != nil {
+			return errors.New("设备列表读取失败")
+		}
+	case len(args) == 2 && args[0] == "revoke":
+		id, err := strconv.ParseInt(args[1], 10, 64)
+		if err != nil || !a.revoke(id) {
+			return errors.New("撤销失败，请核对编号")
+		}
+		fmt.Fprintln(out, "已撤销")
+	default:
+		return errors.New("命令可用 admin、pair、devices、revoke 编号")
+	}
+	return nil
+}
+
 func (a *access) console(in io.Reader, out io.Writer) {
 	scanner := bufio.NewScanner(in)
 	for scanner.Scan() {
-		args := strings.Fields(scanner.Text())
-		switch {
-		case len(args) == 1 && args[0] == "pair":
-			code, err := a.issue()
-			if err != nil {
-				fmt.Fprintln(out, "生成失败")
-				continue
-			}
-			fmt.Fprintf(out, "一次性配对码 %s，2 分钟内有效，最多试错 5 次。\n", code)
-		case len(args) == 1 && args[0] == "devices":
-			if a.list(out) != nil {
-				fmt.Fprintln(out, "设备列表读取失败")
-			}
-		case len(args) == 2 && args[0] == "revoke":
-			id, err := strconv.ParseInt(args[1], 10, 64)
-			if err == nil && a.revoke(id) {
-				fmt.Fprintln(out, "已撤销")
-			} else {
-				fmt.Fprintln(out, "撤销失败，请核对编号")
-			}
-		default:
-			fmt.Fprintln(out, "命令可用 pair、devices、revoke 编号")
+		if err := a.command(strings.Fields(scanner.Text()), out); err != nil {
+			fmt.Fprintln(out, err)
 		}
 	}
 }

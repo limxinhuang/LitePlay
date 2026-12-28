@@ -2,10 +2,12 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'api.dart';
+import 'design.dart';
 import 'library.dart';
 
 class PairingPage extends StatefulWidget {
-  const PairingPage({super.key});
+  const PairingPage({super.key, this.allowLocal = false});
+  final bool allowLocal;
   @override
   State<PairingPage> createState() => _PairingState();
 }
@@ -13,11 +15,13 @@ class PairingPage extends StatefulWidget {
 class _PairingState extends State<PairingPage> {
   static const vault = MethodChannel('liteplay/device');
   final address = TextEditingController();
-  final name = TextEditingController(text: 'Android');
+  late final name = TextEditingController(
+    text: widget.allowLocal ? 'Mac' : 'Android',
+  );
   final code = TextEditingController();
   LibraryApi? api;
   String? error;
-  bool busy = true;
+  bool busy = true, restoring = true, television = false;
 
   @override
   void initState() {
@@ -35,18 +39,36 @@ class _PairingState extends State<PairingPage> {
   }
 
   Future<void> restore() async {
+    if (!widget.allowLocal) {
+      try {
+        television = await vault.invokeMethod<bool>('television') ?? false;
+      } on PlatformException {
+        // 即使系统没有上报电视模式，也允许首个方向键启用遥控。
+      } on MissingPluginException {
+        // 兼容旧宿主。
+      }
+    }
     try {
       final value = await vault.invokeMethod<String>('read');
       if (value != null && mounted) {
         final stored = jsonDecode(value);
         address.text = stored['ip'];
-        api = LibraryApi.lan(address.text, token: stored['token']);
+        api = LibraryApi.lan(
+          address.text,
+          token: stored['token'],
+          profile: stored['relay'],
+        );
+      } else if (mounted && widget.allowLocal) {
+        api = LibraryApi();
       }
     } catch (_) {
       error = '无法读取本机凭据，请重新配对。';
     }
     if (mounted) {
-      setState(() => busy = false);
+      setState(() {
+        busy = false;
+        restoring = false;
+      });
     }
   }
 
@@ -62,11 +84,8 @@ class _PairingState extends State<PairingPage> {
     try {
       final ip = address.text.trim();
       candidate = LibraryApi.lan(ip);
-      final token = await candidate.pair(name.text, code.text);
-      await vault.invokeMethod<void>(
-        'write',
-        jsonEncode({'ip': ip, 'token': token}),
-      );
+      await candidate.pair(name.text, code.text);
+      await vault.invokeMethod<void>('write', jsonEncode(candidate.saved));
       if (!mounted) {
         return;
       }
@@ -86,6 +105,11 @@ class _PairingState extends State<PairingPage> {
   }
 
   Future<void> forget() async {
+    if (api?.remote == false) {
+      api?.close();
+      setState(() => api = null);
+      return;
+    }
     final yes = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -124,7 +148,21 @@ class _PairingState extends State<PairingPage> {
   @override
   Widget build(BuildContext context) {
     if (api != null) {
-      return LibraryPage(api: api!, onForget: forget);
+      return LibraryPage(
+        api: api!,
+        onForget: forget,
+        onSync: api!.remote
+            ? () async {
+                await api!.syncRoute();
+                await vault.invokeMethod<void>('write', jsonEncode(api!.saved));
+              }
+            : null,
+        android: !widget.allowLocal,
+        television: television,
+      );
+    }
+    if (restoring) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     return Scaffold(
       body: SafeArea(
@@ -136,25 +174,63 @@ class _PairingState extends State<PairingPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Row(
-                    children: [
-                      Icon(
-                        Icons.play_circle_fill_rounded,
-                        color: mint,
-                        size: 34,
+                  Container(
+                    clipBehavior: Clip.antiAlias,
+                    decoration: BoxDecoration(
+                      gradient: sky,
+                      borderRadius: BorderRadius.circular(26),
+                    ),
+                    child: const CustomPaint(
+                      painter: Orbit(),
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 26,
+                        ),
+                        child: Row(
+                          children: [
+                            PlayMark(size: 48),
+                            SizedBox(width: 12),
+                            Flexible(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  'LitePlay',
+                                  style: TextStyle(
+                                    color: textInk,
+                                    fontSize: 26,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: -1,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                      SizedBox(width: 10),
-                      Text('LitePlay', style: heading),
-                    ],
+                    ),
                   ),
-                  const SizedBox(height: 28),
+                  const SizedBox(height: 24),
+                  if (widget.allowLocal) ...[
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.computer),
+                      label: const Text('连接这台 Mac 上的服务'),
+                      onPressed: busy
+                          ? null
+                          : () => setState(() {
+                              error = null;
+                              api = LibraryApi();
+                            }),
+                    ),
+                    const SizedBox(height: 24),
+                  ],
                   const Text(
                     '连接家庭媒体库',
                     style: TextStyle(fontSize: 26, fontWeight: FontWeight.w600),
                   ),
                   const SizedBox(height: 10),
                   const Text(
-                    '请使用可信家庭 Wi-Fi。服务端启动局域网模式后，在终端输入 pair 获取两分钟有效的配对码。连接使用明文 HTTP。',
+                    '在管理中心添加设备，获取两分钟内有效的配对码。使用明文 HTTP，请连接可信家庭 Wi-Fi。',
                     style: small,
                   ),
                   const SizedBox(height: 24),
@@ -170,7 +246,6 @@ class _PairingState extends State<PairingPage> {
                       labelText: '服务器 IPv4 地址',
                       hintText: '192.168.1.8',
                       prefixIcon: Icon(Icons.dns_outlined),
-                      border: OutlineInputBorder(),
                     ),
                   ),
                   const SizedBox(height: 16),
@@ -182,7 +257,6 @@ class _PairingState extends State<PairingPage> {
                     decoration: const InputDecoration(
                       labelText: '设备名称',
                       prefixIcon: Icon(Icons.devices_rounded),
-                      border: OutlineInputBorder(),
                     ),
                   ),
                   TextField(
@@ -198,7 +272,6 @@ class _PairingState extends State<PairingPage> {
                     decoration: const InputDecoration(
                       labelText: '六位配对码',
                       prefixIcon: Icon(Icons.pin_outlined),
-                      border: OutlineInputBorder(),
                     ),
                   ),
                   if (error != null)

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f3f7ff">
+  <title>管理中心 · LitePlay</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/admin/admin.css">
+  <script src="/admin/admin.js" defer></script>
+  <script src="/admin/monitor.js" defer></script>
+</head>
+<body>
+  {{template "icons"}}
+  <header><div class="wrap bar">
+    <div class="brand"><img width="36" height="36" src="/icon.svg" alt="">LitePlay</div>
+    <span class="section">管理中心</span>
+    <a href="/" class="player">打开播放器 <svg aria-hidden="true"><use href="#i-link"/></svg></a>
+    <button id="logout" class="plain" hidden><svg aria-hidden="true"><use href="#i-leave"/></svg>退出</button>
+  </div></header>
+  <main class="wrap">
+    <div id="loading" role="status">正在连接服务器…</div>
+    <section id="login" hidden>
+      <div class="login-art">
+        <img src="/admin/server.svg" alt="">
+        <h2>家庭媒体服务器</h2>
+        <p>LitePlay · 管理中心</p>
+      </div>
+      <form id="auth">
+        <span class="seal"><svg aria-hidden="true"><use href="#i-shield"/></svg></span>
+        <h1>管理员登录</h1>
+        <p>运行 <code>./liteplay.sh admin</code> 获取一次性管理码。前台服务可直接输入 <code>admin</code>。</p>
+        <label for="pin">管理码</label>
+        <input id="pin" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="输入 8 位管理码" maxlength="8" pattern="[0-9]{8}" required>
+        <p class="error" role="alert" hidden></p>
+        <button class="primary">登录管理中心 <svg aria-hidden="true"><use href="#i-arrow"/></svg></button>
+        <small>管理码 2 分钟内有效，与设备配对码分开使用。</small>
+      </form>
+    </section>
+    <section id="dashboard" hidden>
+      <div class="title line">
+        <h1>服务概览</h1>
+        <span id="running" class="badge">运行中</span>
+        <button id="refresh" class="outline" aria-label="刷新状态"><svg aria-hidden="true"><use href="#i-refresh"/></svg><span>刷新</span></button>
+        <button id="add" class="primary"><svg aria-hidden="true"><use href="#i-plus"/></svg>添加设备</button>
+      </div>
+      <p id="warning" class="error" role="alert" hidden></p>
+  {{template "stats"}}
+  {{template "library"}}
+  {{template "devices"}}
+      <footer><span><svg aria-hidden="true"><use href="#i-shield"/></svg>媒体目录只读</span><span id="updated"></span></footer>
+    </section>
+  </main>
+  {{template "dialogs"}}
+</body>
+</html>

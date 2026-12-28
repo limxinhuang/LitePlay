@@ -21,7 +21,7 @@ func TestLibrary(t *testing.T) {
 	root, err := os.OpenRoot(media)
 	check(t, err)
 	defer root.Close()
-	list, err := readFolder(root, ".")
+	list, err := singleScope(".").readFolder(root, ".")
 	check(t, err)
 	if len(list) != 2 || list[0].Name != "第 2 集.mkv" || list[1].Name != "第 10 集.MKV" {
 		t.Fatal(list)

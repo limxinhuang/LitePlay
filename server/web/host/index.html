@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f6f8fd">
+<title>LitePlay · 管理中心</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/admin/admin.css">
+<link rel="stylesheet" href="/panel.css">
+<script defer src="/admin/admin.js"></script>
+<script defer src="/admin/monitor.js"></script>
+<script defer src="/panel.js"></script>
+</head>
+<body>
+{{template "icons"}}
+<main>
+<div id="feedback" role="status" hidden></div>
+<section id="login" hidden>
+<div class="login-art"><img src="/admin/server.svg" alt=""><h2>LitePlay</h2><p>家庭媒体服务器</p></div>
+<form id="auth">
+<span class="seal"><svg aria-hidden="true"><use href="#i-shield"/></svg></span><h1 id="welcome">登录服务器</h1>
+<p id="hint">首次登录请使用安装时显示的密码。</p>
+<label id="passLabel" for="pass">管理密码</label><input id="pass" type="password" autocomplete="current-password" required>
+<div id="passwordFields" hidden>
+<label for="next">新密码 · 至少 12 位</label><input id="next" type="password" autocomplete="new-password" minlength="12">
+<label for="again">确认新密码</label><input id="again" type="password" autocomplete="new-password">
+</div>
+<div class="line"><button class="primary" id="enter">登录</button><button type="button" id="authBack" hidden>取消</button></div>
+</form>
+</section>
+
+<div id="home" hidden>
+<aside>
+  <div class="brand"><img src="/icon.svg" alt="">LitePlay</div>
+  <nav aria-label="管理中心">
+<a href="#overview" ><svg aria-hidden="true"><use href="#i-pulse"/></svg>概览</a>
+<a href="#library" ><svg aria-hidden="true"><use href="#i-folder"/></svg>媒体库</a>
+<a href="#devices" ><svg aria-hidden="true"><use href="#i-devices"/></svg>设备</a>
+<a href="#remote" ><svg aria-hidden="true"><use href="#i-net"/></svg>远程播放</a>
+<a href="#disk" class="systemLink"><svg aria-hidden="true"><use href="#i-disk"/></svg>媒体硬盘</a>
+<a href="#samba" class="systemLink"><svg aria-hidden="true"><use href="#i-server"/></svg>文件共享</a>
+<a href="#settings" class="systemLink"><svg aria-hidden="true"><use href="#i-shield"/></svg>系统设置</a>
+<a href="#settings" id="mobileSystem"><svg aria-hidden="true"><use href="#i-shield"/></svg>系统</a>
+  </nav>
+  <div class="railEnd"><div id="hostAddress"></div><button id="logout" class="plain"><svg aria-hidden="true"><use href="#i-leave"/></svg>退出登录</button></div>
+</aside>
+<div id="workspace">
+  <div class="topline">
+    <div class="brand"><img src="/icon.svg" alt="">LitePlay</div>
+    <span id="running" class="badge">正在连接</span>
+    <a class="player" id="player" target="_blank" rel="noreferrer">播放器 <svg aria-hidden="true"><use href="#i-link"/></svg></a>
+    <button id="refresh" class="outline" aria-label="刷新状态"><svg aria-hidden="true"><use href="#i-refresh"/></svg><span>刷新</span></button>
+  </div>
+  <div class="pageTitle"><h1 id="pageTitle">服务概览</h1>
+    <button id="add" class="primary" hidden><svg aria-hidden="true"><use href="#i-plus"/></svg>添加设备</button>
+  </div>
+  <div id="systemTabs" hidden><a href="#settings">系统设置</a><a href="#disk">媒体硬盘</a><a href="#samba">文件共享</a></div>
+  <p id="notice" role="alert" hidden></p>
+  <section id="offline" class="panel formCard" hidden>
+    <h2 id="headline"></h2><p id="summary"></p>
+    <div class="formButtons"><a href="#disk" class="primary">管理硬盘</a><a href="#settings">服务设置</a></div>
+  </section>
+  <div id="dashboard" hidden>
+    <p id="warning" class="error" role="alert" hidden></p>
+    <div data-page="overview">
+      {{template "stats"}}
+      <div class="links">
+        <a href="#library"><svg aria-hidden="true"><use href="#i-folder"/></svg>媒体库 <span id="librarySummary"></span><svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        <a href="#devices"><svg aria-hidden="true"><use href="#i-devices"/></svg>配对设备 <span id="deviceSummary"></span><svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        <a href="#remote"><svg aria-hidden="true"><use href="#i-net"/></svg>远程播放 <span id="remoteSummary"></span><svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      </div>
+    </div>
+    <div data-page="library" hidden>{{template "library"}}</div>
+    <div data-page="devices" hidden>{{template "devices"}}</div>
+    <footer><span><svg aria-hidden="true"><use href="#i-shield"/></svg>播放器只读</span><span id="updated"></span></footer>
+  </div>
+  <div data-page="library" hidden><section class="panel formCard">
+<h2><svg viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3zM3 11h18"/></svg>扫描范围</h2>
+<label for="mode">媒体库来源</label>
+<select id="mode"><option value="full">整个媒体分区</option><option value="selected">自选文件夹</option></select>
+<p>整盘模式启动时扫描一次。自选模式下，在上方「管理目录」中添加文件夹。</p>
+<div class="formButtons"><button class="primary" id="scanmode">应用范围</button></div>
+</section></div>
+  <div data-page="disk" hidden><section class="panel formCard">
+<h2><svg viewBox="0 0 24 24"><path d="M3 14 6 5h12l3 9v5H3zM3 14h18m-4 2.5h1m-5 0h1"/></svg>媒体硬盘 <em id="mountState"></em></h2>
+<label for="disks">USB 分区</label><select id="disks"></select>
+<p id="mountHint"></p>
+<div class="formButtons"><button class="primary" id="mount">挂载并记住</button><button id="unmount">卸载硬盘</button></div>
+</section></div>
+  <div data-page="samba" hidden><section class="panel formCard">
+<h2><svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="m9 11 6-5M9 13l6 5"/></svg>文件共享 <em id="sharing"></em></h2>
+<label for="scope">Samba 读写范围</label><select id="scope">
+<option value="off">关闭 LitePlay 共享</option><option value="media">仅 Media 文件夹</option><option value="whole">整个媒体分区</option></select>
+<p id="shareHint"></p>
+<label for="secret" id="secretLabel">独立共享密码</label>
+<input id="secret" type="password" minlength="12" maxlength="100" autocomplete="new-password" placeholder="至少 12 位">
+<div class="formButtons"><button class="primary" id="share">应用共享</button><button id="smbpassword">保存密码</button></div>
+</section></div>
+  <div data-page="remote" hidden>
+    <section class="panel formCard diagnostic">
+      <h2><svg aria-hidden="true"><use href="#i-pulse"/></svg>中转测速 <em id="testState">未测速</em></h2>
+      <p>家庭服务器 → 公网中转 → 家庭服务器。每次最多发送 4 MiB 合成数据，计入月度额度。手机网络和 VPN 需另测。</p>
+      <div class="measure">
+        <div><span>有效速率</span><strong id="probeSpeed">—</strong> Mbps</div>
+        <div><span>首字节耗时</span><strong id="probeDelay">—</strong> ms</div>
+        <button class="primary" id="probe" disabled>开始测速</button>
+      </div>
+      <p id="probeHint" role="status">请在远程播放空闲时测试。实际速率受家庭上行、中转出网和网络质量影响。</p>
+      <div id="remoteLive" hidden>
+        <h3>远程原片传输</h3>
+        <p id="remoteNumbers"></p>
+        <p>仅统计服务器发出的远程视频数据。拖动和预缓冲也会触发新请求。未拖动却频繁替换时，检查手机网络及播放器重试。</p>
+      </div>
+      <details><summary>我的影片需要多少带宽？</summary>
+        <div class="calc">
+          <label>大小（GB）<input id="movieSize" type="number" min="0" step="any" inputmode="decimal" placeholder="如 12"></label>
+          <label>时长（分钟）<input id="movieTime" type="number" min="0" step="any" inputmode="decimal" placeholder="如 120"></label>
+        </div>
+        <p id="bitrate" aria-live="polite">按十进制 GB 估算，数据只在本页计算。</p>
+      </details>
+    </section>
+    <section class="panel formCard">
+<h2><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3q-8 9 0 18 8-9 0-18"/></svg>远程播放 <em class="off" id="relayState">未绑定</em></h2>
+<p id="relayNote">只允许已配对的设备观看，管理和共享保留在家庭网络。</p>
+<div class="relayFields">
+<div><label for="linkFile">中转绑定文件 · 仅首次或换绑时选择</label>
+<input type="file" id="linkFile" accept=".lpr"></div>
+<div><label for="relayLimit">每月播放上限（GB）</label>
+<input id="relayLimit" type="number" min="1" max="1000" step="1" value="10"></div>
+<div><label for="relayMode">访问方式</label>
+<select id="relayMode"><option value="off">仅限家庭网络</option><option value="on">允许远程播放</option></select></div>
+</div>
+<p id="relayUsage"></p>
+<div class="formButtons"><button class="primary" id="saveRelay" disabled>保存远程设置</button><button id="checkRelay">检查连接</button></div>
+</section>
+  </div>
+  <div data-page="settings" hidden>
+    <section class="panel formCard">
+<h2><svg viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6"/></svg>版本更新 <em id="version"></em></h2>
+<label for="file">选择 LitePlay 升级包</label><input id="file" type="file" accept=".lpu">
+<p>仅接受同一签名密钥发布的新版 .lpu。更新会短暂中断播放，完成后请重新登录。</p>
+<div class="formButtons"><button class="primary" id="update">验证并更新</button><button id="rollback">回退</button></div>
+</section>
+    <section class="panel formCard">
+      <h2><svg aria-hidden="true"><use href="#i-server"/></svg>服务与账户</h2>
+      <p>重启播放服务会短暂中断播放，管理页面仍可使用。</p>
+      <div class="formButtons"><button id="restart">重启播放服务</button><button id="account">修改管理密码</button><button id="signOut">退出登录</button></div>
+    </section>
+  </div>
+</div>
+</div>
+</main>
+{{template "dialogs"}}
+</body>
+</html>

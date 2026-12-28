@@ -1,9 +1,12 @@
 import 'dart:async';
+
 import 'dart:ui' show AppExitResponse;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'api.dart';
 import 'engine.dart';
+import 'design.dart';
+import 'mobile_player.dart';
 import 'session.dart';
 
 class WatchPage extends StatefulWidget {
@@ -13,20 +16,24 @@ class WatchPage extends StatefulWidget {
     required this.entry,
     required this.rewind,
     this.createEngine = KitEngine.new,
+    this.useRemoteKeys = false,
+    this.mobile = false,
   });
   final LibraryApi api;
   final Entry entry;
   final bool rewind;
+  final bool useRemoteKeys, mobile;
   final PlaybackEngine Function() createEngine;
   @override
   State<WatchPage> createState() => _WatchState();
 }
 
 class _WatchState extends State<WatchPage> {
+  final mobilePlayer = GlobalKey<MobilePlayerState>();
   final audioMenu = GlobalKey<PopupMenuButtonState<String>>();
   final subtitleMenu = GlobalKey<PopupMenuButtonState<String>>();
   late final AppLifecycleListener lifecycle;
-  Timer? ticker;
+  Timer? ticker, stats;
   PlaybackSession? session;
   PlaybackEngine? engine;
   bool ready = false, closing = false, wasPlaying = false, wasComplete = false;
@@ -64,7 +71,27 @@ class _WatchState extends State<WatchPage> {
       final player = engine = widget.createEngine();
       player.addListener(changed);
       refresh();
-      await player.open(widget.api.stream(id), start, widget.api.headers);
+      final uri = await widget.api.playback(id);
+      if (!mounted || closing) {
+        widget.api.endPlayback();
+        return;
+      }
+      if (widget.api.playbackOutside != null) {
+        stats = Timer.periodic(const Duration(seconds: 1), (timer) {
+          if (widget.api.playbackFailure != null) {
+            timer.cancel();
+            if (player.playing && !closing) unawaited(player.toggle());
+          }
+          refresh();
+        });
+        await player.prepareNetwork();
+        if (!mounted || closing) return;
+      }
+      await player.open(
+        uri,
+        start,
+        widget.api.configured ? {} : widget.api.headers,
+      );
       if (!mounted || closing) {
         return;
       }
@@ -99,7 +126,7 @@ class _WatchState extends State<WatchPage> {
       return;
     }
     final p = engine!;
-    if (p.broken && !ready) {
+    if (p.broken && !ready && widget.api.playbackOutside == null) {
       error = '无法打开视频，请检查片源或网络连接。';
     }
     if (ready) {
@@ -117,6 +144,7 @@ class _WatchState extends State<WatchPage> {
     if (!ready || p == null || p.duration <= 0 || error != null) {
       return;
     }
+    if (widget.api.playbackFailure != null && p.completed) return;
     final position = p.completed ? p.duration : p.position;
     if (position == 0 && start > 0) {
       return;
@@ -130,6 +158,7 @@ class _WatchState extends State<WatchPage> {
     }
     closing = true;
     ticker?.cancel();
+    stats?.cancel();
     if (ready && engine!.playing) {
       await engine!.toggle();
     }
@@ -146,10 +175,12 @@ class _WatchState extends State<WatchPage> {
   void dispose() {
     closing = true;
     ticker?.cancel();
+    stats?.cancel();
     lifecycle.dispose();
     session?.dispose();
     engine?.removeListener(changed);
     engine?.dispose();
+    widget.api.endPlayback();
     super.dispose();
   }
 
@@ -158,6 +189,7 @@ class _WatchState extends State<WatchPage> {
       return;
     }
     start = 0;
+    widget.api.noteSeek();
     await engine!.seek(target);
   }
 
@@ -199,7 +231,7 @@ class _WatchState extends State<WatchPage> {
         dragging?.round() ?? (p.completed ? p.duration : p.position);
     final compact = MediaQuery.sizeOf(context).width < 600;
     return Container(
-      color: const Color(0xff10141b),
+      color: panel,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       child: Row(
         children: [
@@ -264,6 +296,25 @@ class _WatchState extends State<WatchPage> {
   @override
   Widget build(BuildContext context) {
     final p = engine;
+    final failure = widget.api.playbackFailure;
+    final problem = failure == null
+        ? error
+        : switch (failure) {
+            401 || 403 => '设备授权已失效，请返回媒体库重新配对。',
+            404 || 412 || 416 => '影片已变化，请返回媒体库刷新。',
+            429 => '远程播放繁忙或月度流量已用完。',
+            _ => '网络中断，自动重试未恢复。请返回媒体库重新打开影片。',
+          };
+    final outside = widget.api.playbackOutside;
+    final meter = outside != null && problem == null
+        ? RemoteMeter(
+            outside: outside,
+            mbps: widget.api.downloadMbps,
+            stats: widget.api.remoteStats,
+            bufferedMs: p?.bufferedMs ?? 0,
+            retry: widget.api.playbackRetry,
+          )
+        : null;
     final conflict = session?.conflict;
     final notice = conflict != null
         ? '其他会话已更新至 ${clock(conflict.position)}，本次播放已停止上报。返回后重新打开可读取最新进度。'
@@ -278,33 +329,81 @@ class _WatchState extends State<WatchPage> {
       }
     }
 
+    void back() {
+      if (mobilePlayer.currentState != null) {
+        mobilePlayer.currentState!.back();
+      } else {
+        leave();
+      }
+    }
+
+    final video = Stack(
+      fit: StackFit.expand,
+      children: [
+        if (p != null) p.surface(),
+        if (problem != null)
+          ColoredBox(
+            color: background,
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(problem),
+              ),
+            ),
+          )
+        else if (!ready || p?.buffering == true)
+          const Center(child: CircularProgressIndicator())
+        else if (p?.playing == false)
+          const Center(
+            child: Icon(
+              Icons.play_circle_fill_rounded,
+              color: Colors.white70,
+              size: 68,
+            ),
+          ),
+      ],
+    );
+    final banner = notice == null
+        ? null
+        : Container(
+            width: double.infinity,
+            color: const Color(0xffffefcb),
+            padding: const EdgeInsets.all(12),
+            child: Text(notice),
+          );
+    final actions = [
+      if (p != null && ready) ...[trackMenu(p, true), trackMenu(p, false)],
+    ];
+
     return PopScope<String>(
       canPop: false,
       onPopInvokedWithResult: (popped, _) {
         if (!popped) {
-          leave();
+          back();
         }
       },
       child: CallbackShortcuts(
         bindings: {
-          const SingleActivator(LogicalKeyboardKey.escape): leave,
+          const SingleActivator(LogicalKeyboardKey.escape): back,
           const SingleActivator(LogicalKeyboardKey.space): toggle,
           const SingleActivator(LogicalKeyboardKey.select): toggle,
           const SingleActivator(LogicalKeyboardKey.enter): toggle,
+          const SingleActivator(LogicalKeyboardKey.numpadEnter): toggle,
+          const SingleActivator(LogicalKeyboardKey.gameButtonA): toggle,
           const SingleActivator(LogicalKeyboardKey.mediaPlayPause): toggle,
           const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
               seek((p?.position ?? 0) - 10000),
           const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
               seek((p?.position ?? 0) + 10000),
           const SingleActivator(LogicalKeyboardKey.arrowUp): () {
-            if (widget.api.remote) {
+            if (widget.useRemoteKeys) {
               audioMenu.currentState?.showButtonMenu();
             } else {
               p?.setVolume(p.volume + 5);
             }
           },
           const SingleActivator(LogicalKeyboardKey.arrowDown): () {
-            if (widget.api.remote) {
+            if (widget.useRemoteKeys) {
               subtitleMenu.currentState?.showButtonMenu();
             } else {
               p?.setVolume(p.volume - 5);
@@ -315,63 +414,48 @@ class _WatchState extends State<WatchPage> {
           autofocus: true,
           child: Scaffold(
             backgroundColor: Colors.black,
-            appBar: AppBar(
-              backgroundColor: const Color(0xff10141b),
-              actions: [
-                if (p != null && ready) ...[
-                  trackMenu(p, true),
-                  trackMenu(p, false),
-                ],
-              ],
-              leading: IconButton(
-                tooltip: '保存并返回 (Esc)',
-                icon: const Icon(Icons.arrow_back_rounded),
-                onPressed: leave,
-              ),
-              title: Text(
-                widget.entry.name,
-                style: const TextStyle(fontSize: 16),
-              ),
-            ),
-            body: Column(
-              children: [
-                if (notice != null)
-                  Container(
-                    width: double.infinity,
-                    color: const Color(0xff573917),
-                    padding: const EdgeInsets.all(12),
-                    child: Text(notice),
-                  ),
-                Expanded(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: ready ? p?.toggle : null,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        if (p != null) p.surface(),
-                        if (error != null)
-                          ColoredBox(
-                            color: Colors.black,
-                            child: Center(child: Text(error!)),
-                          )
-                        else if (!ready || p?.buffering == true)
-                          const Center(child: CircularProgressIndicator())
-                        else if (p?.playing == false)
-                          const Center(
-                            child: Icon(
-                              Icons.play_circle_fill_rounded,
-                              color: Colors.white70,
-                              size: 68,
-                            ),
-                          ),
-                      ],
+            appBar: widget.mobile
+                ? null
+                : AppBar(
+                    backgroundColor: panel,
+                    actions: actions,
+                    leading: IconButton(
+                      tooltip: '保存并返回 (Esc)',
+                      icon: const Icon(Icons.arrow_back_rounded),
+                      onPressed: leave,
+                    ),
+                    title: Text(
+                      widget.entry.name,
+                      style: const TextStyle(fontSize: 16),
                     ),
                   ),
-                ),
-                if (p != null && error == null) controls(p),
-              ],
-            ),
+            body: widget.mobile
+                ? MobilePlayer(
+                    key: mobilePlayer,
+                    player: p,
+                    ready: ready && !closing && problem == null,
+                    meter: meter,
+                    title: widget.entry.name,
+                    video: video,
+                    actions: actions,
+                    notice: banner,
+                    seek: seek,
+                    leave: leave,
+                  )
+                : Column(
+                    children: [
+                      ?banner,
+                      ?meter,
+                      Expanded(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: ready ? p?.toggle : null,
+                          child: video,
+                        ),
+                      ),
+                      if (p != null && problem == null) controls(p),
+                    ],
+                  ),
           ),
         ),
       ),

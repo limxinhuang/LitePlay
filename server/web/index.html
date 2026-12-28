@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#10151a" />
+    <meta name="theme-color" content="#f3f7ff" />
     <title>LitePlay · 家庭影院</title>
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/app.css" />
@@ -13,10 +13,7 @@
     <header>
       <div class="bar">
         <div class="brand">
-          <svg viewBox="0 0 36 36" aria-hidden="true">
-            <path fill="currentColor" d="M6 7Q6 2 11 4L31 15Q35 18 31 21L11 32Q6 34 6 29Z" />
-            <path stroke="#10151a" stroke-width="3" d="M14 3v30" /></svg
-          >LitePlay
+          <img width="36" height="36" src="/icon.svg" alt="" />LitePlay
         </div>
         <button id="settings" hidden aria-label="播放设置">
           <svg viewBox="0 0 24 24">
@@ -34,10 +31,13 @@
     <main>
       <div id="notice" role="status" hidden></div>
       <form id="pair" hidden>
-        <span class="label">LITEPLAY · 家庭影院</span>
+        <div class="pair-art">
+          <img src="/icon.svg" width="48" height="48" alt="" />
+          <span>家庭影院</span>
+        </div>
         <h1>连接媒体库</h1>
-        <p>在电脑的服务终端输入 <code>pair</code>，获取两分钟内有效的配对码。</p>
-        <label>设备名称<input id="name" value="iPad" maxlength="32" required /></label>
+        <p>在<a href="/admin/">管理中心</a>添加设备，或在服务终端输入 <code>pair</code> 获取配对码。</p>
+        <label>设备名称<input id="name" value="网页播放器" maxlength="32" required /></label>
         <label
           >六位配对码<input
             id="code"
@@ -56,6 +56,7 @@
         <label><input id="rewind" type="checkbox" checked />续播时回退 3 秒</label>
         <label><input id="autoNext" type="checkbox" />自动播放下一集</label>
         <button id="forget">忘记此服务器</button>
+        <a href="/admin/">管理中心</a>
         <button id="done" class="primary">完成</button>
       </section>
       <section id="library" hidden>

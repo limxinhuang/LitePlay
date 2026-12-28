@@ -1,0 +1,25 @@
+[Unit]
+Description=LitePlay home media server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=liteplay
+StateDirectory=liteplay
+StateDirectoryMode=0700
+UMask=0077
+Environment="LITEPLAY_NETWORK="
+# Optional, replace the address and uncomment for an authenticated home LAN.
+# Environment="LITEPLAY_NETWORK=-lan 192.168.1.100 -control"
+ExecStart=/opt/liteplay/liteplay -media /mnt/liteplay-media -shared-only -volume-uuid REPLACE_UUID -data /var/lib/liteplay $LITEPLAY_NETWORK
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=20s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
