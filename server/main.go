@@ -92,6 +92,9 @@ func run() error {
 	uuid := flag.String("volume-uuid", "", "macOS / Linux 可选，仅接受指定的外接媒体卷")
 	control := flag.Bool("control", false, "Linux 后台模式，配合 -lan 启用同用户本机 ctl 命令")
 	hosted := flag.Bool("hosted", false, "局域网管理入口交给独立 HTTPS 控制台")
+	moveRoot := flag.String("move-root", "", "可选，视频搬移接收根目录（私有可写共享根，默认不启用搬移）")
+	moveVolume := flag.String("move-volume", "", "搬移目标卷的登记身份，配合 -move-root")
+	moveAlias := flag.String("move-alias", "家庭媒体盘", "搬移目标卷的展示别名")
 	flag.Parse()
 	if flag.NFlag() == 0 && flag.NArg() == 2 && flag.Arg(0) == "smart-snapshot" {
 		return smartSnapshot(flag.Arg(1))
@@ -139,6 +142,18 @@ func run() error {
 	}
 	defer local.Close()
 	gate := newAccess(s)
+	if *moveRoot != "" {
+		if *moveVolume == "" {
+			return errors.New("-move-root 需要 -move-volume 登记卷身份")
+		}
+		move, err := newMoveService(*moveRoot, *data, *moveVolume, *moveAlias, os.Getenv("LITEPLAY_RELAY_DIR"))
+		if err != nil {
+			return errors.New("无法初始化视频搬移接收端，请检查可写根目录与数据目录")
+		}
+		defer move.close()
+		gate.move = move
+		log.Print("视频搬移接收端已就绪，默认关闭，请在管理页启用并签发绑定")
+	}
 	endpoints := []endpoint{{local, localOnly(http.HandlerFunc(gate.localHTTP))}}
 	if *lan != "" {
 		target, err := lanAddress(*lan)

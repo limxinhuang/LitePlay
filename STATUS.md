@@ -1,5 +1,5 @@
 # 开发交接
-最新进度见文末 M20 阶段 A（搬移基线与隔离夹具）。播放最近可运行版本仍为 M19：Android 0.8.3 将 0.8.2 的分段缓存用于家庭加密直连，沿用服务端 1601，待实机验证。见[家庭直连和远程原片缓冲](docs/RELAY.md)。
+最新进度见文末 M20 阶段 B（只读选目录与绑定撤销，无传输、无源删除）。播放最近可运行版本仍为 M19：Android 0.8.3 将 0.8.2 的分段缓存用于家庭加密直连，沿用服务端 1601，待实机验证。见[家庭直连和远程原片缓冲](docs/RELAY.md)。
 
 M1 至 M4 代码已交付。用户已用上一阶段家庭测试包在 2015 年 MacBook Air（macOS 12.x）和手机上验证样本播放、进度拖动及断点续播。M5 已实现 macOS 客户端工程、Intel Mac 服务端部署示例、外接盘重连和稳定性测试。默认只监听本机。Mac 原生构建、真实挂载、登录启动及整夜运行仍待验收，见 [Mac 指南](docs/MACOS.md)。电视旧版已安装并配对，用户反馈进入媒体库后方向键无响应。Android 0.5.1 已调整电视目录焦点，待电视复测。用户确认手机亮度和进度拖动正常。0.5.2 已将手机右侧纵滑改为直接调节系统媒体音量。用户反馈播放过程中会自动息屏，0.5.3 已启用 Android 播放亮屏，待实机复测。iPad Safari 尚待实测反馈。
 
@@ -448,3 +448,48 @@ HTTP 测试覆盖子目录、未知 ID、越界路径、完整 GET、HEAD、首�
 ### 下一步
 
 - 阶段 B：`movesink` 只读目录枚举（dirId、空目录、越界拒绝、换盘失效）、绑定签发/兑换/撤销、`/move/v1` 独立鉴权分发（不放宽播放白名单）、Windows 引擎绑定导入与目录浏览。普通播放令牌不得获得搬移权限。
+
+## 2026-12-28 · M20 阶段 B · 只读选目录与绑定撤销（无传输、无源删除）
+
+### 交付
+
+- 新增 `server/internal/movesink` 接收助手：卷登记（volumeId / 每次挂载随机 mountEpoch / 不可猜测 dirId）、`os.Root` + 逐段 Lstat 拒绝符号链接、联接、特殊文件与跨设备、只读目录枚举（游标绑定目录版本、空目录同样返回、暂存区 `.lpmove-keep` 排除）、一次性绑定签发（32 字节秘密、10 分钟有效、只存摘要）、事务内消费与同设备同凭据幂等恢复、独立 `move_devices` 鉴权、撤销与授权代次失效、范围收窄、SQLite 持久化（`_txlock=immediate`、单连接、事务内不再走池查询）。
+- 网络层接入：`playbackOnly` 在白名单前精确分发 `/move/v1/`（兑换用一次性体证明，分发先于 Authorization 检查）；独立 Bearer 鉴权，播放令牌、管理 Cookie、扫码会话一律拒绝；拒绝查询串、Origin、Cookie、重复 Authorization；搬移不进入播放计数、流锁与播放额度。管理面 `move-status / move-settings / move-enroll / move-revoke` 复用现有管理会话与防跨站检查，绑定文件下载 `no-store`。`main.go` 新增 `-move-root / -move-volume / -move-alias`，默认关闭，播放行为零改动。
+- 新增 `server/internal/movesource` Windows 发送端引擎：绑定导入校验（版本、有效期、端口、证书 SAN、指纹、未知字段、大小）、DPAPI 保护一次性秘密与长期凭据（`CRYPTPROTECT_UI_FORBIDDEN`，非 Windows 为明确标注的开发占位）、固定信任 TLS 1.3 客户端（不跳过验证、不接受跨主机重定向、拒绝明文）、兑换“先持久化凭据再发送”、响应丢失先核实身份再幂等恢复、瞬时网络失败保留待确认、撤销明确拒绝、Forget 清除本机状态。
+- 新增 `server/cmd/liteplay-move` 当前用户模式 CLI：`import / enroll / status / dirs / forget`，默认状态目录 `%LOCALAPPDATA%\LitePlay\move`（项目外），输出不含令牌、秘密或本机绝对路径。阶段 B 不含任何传输、发布或源删除能力；`CanMove` 恒为 false。
+- `moveproto` 补充共享 DTO（Limits / Capabilities / Crumb / DirEntry / DirPage / Device）与视频扩展名表（与 media.go 一致）。
+
+### 实际验证（环境同阶段 A：Windows 10 x64，PowerShell 5.1，Go 1.26.12，Node 22.23.4，Playwright 1.63.0 经 NODE_PATH，系统 Chrome，FFmpeg 9.0.1，Flutter 3.50.4 / Dart 3.14.4，LLVM-MinGW 20261215，WSL Ubuntu）
+
+| 命令（server 或 client 下） | 结果 |
+| --- | --- |
+| `gofmt -l .`、`go vet ./...`、`go mod verify`、`go build ./...` | 通过，all modules verified |
+| `go test -count=1 ./...` | 全部通过（server 32.7s；movesink、movesource、moveproto、movetest、relay 均 ok） |
+| `LITEPLAY_BROWSER_TEST=1 go test -count=1 ./...` | 通过，Chrome 面板、配对、会话、整盘浏览器用例正常 |
+| `LITEPLAY_RELAY_DART=1 go test -p 1 -count=1 -run '^Test(DirectBufferedPlayback\|RemotePlayback\|RemoteReadOrder)$' .` | 3 项通过；合成中继探测 4194304 字节、1866.27 Mbps、首字节 3 ms |
+| `python verify-loopback.py` | 通过：仅 127.0.0.1:8080、206 bytes 2-5/16、重启进度 1395000/3150000 ms 版本 1、样本哈希不变 |
+| client：`dart pub get --enforce-lockfile --offline`、`flutter analyze --no-pub`、`flutter test --no-pub`、`dart run tool/buffer_check.dart` | 依赖锁定成功、分析无问题、28 项通过、缓冲检查 PASS |
+| `CGO_ENABLED=1 CC=clang go test -p 2 -race -count=1 ./...` | 通过，无竞态报告 |
+| `CGO_ENABLED=1 CC=clang LITEPLAY_BROWSER_TEST=1 LITEPLAY_RELAY_DART=1 go test -p 1 -race -count=1 ./...` | 完整组合通过，无竞态报告 |
+| `CGO_ENABLED=0 GOPROXY=off` 交叉 `go build -trimpath`（windows/amd64 服务端与 CLI、darwin/amd64、linux/arm64、linux/amd64）、`go test -c -trimpath`（linux/amd64、linux/arm64）、`go vet`（linux/arm64、darwin/amd64）、`go version -m` | 均通过，目标平台核对一致 |
+| WSL Ubuntu 运行 linux/amd64 测试二进制 `-test.v` | 47 项通过、8 项跳过（FFmpeg 缺失、浏览器与 Dart 未启用）、无失败 |
+| CLI 冒烟（临时目录 + 合成绑定，用后清理） | 无参数退出码 2；未导入时 status/dirs 退出码 1；非法绑定拒绝；合法导入成功且不回显秘密；forget 退出码 0 |
+
+新增测试 22 项：movesink 8 项（一次性兑换、鉴权与撤销、目录枚举、越界拒绝、换盘失效、离线、卷登记与重启、范围与暂存区）；网络层 7 项（默认关闭、角色矩阵、兑换与浏览、撤销、管理防护、播放隔离、范围收窄）；引擎 5 项（导入校验、兑换丢失恢复含瞬时失败、恢复期撤销拒绝、别名校验、Forget）；端到端 2 项（真实 TLS 导入→兑换→能力→浏览，CanMove 恒 false 且播放额度零消费；指纹不符本地拒绝、错误证书与明文端点 TLS 拒绝、撤销后 REVOKED）。Windows 引擎测试实际走 DPAPI 保护往返。
+
+### 失败与修复
+
+- httptest 默认证书为 CA，绑定校验按设计拒绝 CA 证书，端到端首跑报“证书无效”；改用自签叶子证书（SAN 127.0.0.1）构造 TLS 服务后通过。
+- CLI 首版把命令前的 `-data` 当作命令，冒烟发现后改为全局前置解析，复测通过。
+- 引擎恢复分支原未清除一次性秘密、且把瞬时网络失败当作撤销处理；已修复为身份确认后清除秘密、Retryable 保留待确认状态。
+- 测试夹具闭包自引用 `ts :=` 编译错误，改为先声明后赋值。
+
+### 实机待测与限制
+
+- CLI 经真实中转（7099 TLS 隧道）的兑换与浏览未实机验证；本轮端到端用本地自签 TLS 等价覆盖。DPAPI 跨用户/跨机器解密拒绝未实机验证（设计预期拒绝）。
+- 只读保护的第二真实 SMB 客户端验证、树莓派真实换盘/离线、管理页搬移卡片 UI（阶段 E）未测。`CanMove` 恒 false，代码中不存在传输、发布或源删除路径。
+- 未接触真实媒体、线上中转、树莓派或公司服务器；未安装服务、未改防火墙/路由器/系统服务。测试仅用临时目录与合成数据。
+
+### 下一步
+
+- 阶段 C：仅复制传输（持久队列、分块 durableOffset、暂停恢复、回读校验、无覆盖发布、整批回执、独立月额度账本、播放优先与块间限速），按 C01–C13 验收，仍无任何源删除路径。

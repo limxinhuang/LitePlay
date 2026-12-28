@@ -103,6 +103,22 @@ func (a *access) adminAPI(w http.ResponseWriter, r *http.Request) {
 			fail(w, 403)
 			return
 		}
+		// 搬移管理操作使用独立请求结构，沿用同一会话与防跨站检查。
+		if strings.HasPrefix(op, "move-") {
+			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+			dec.DisallowUnknownFields()
+			var mq adminMoveRequest
+			if dec.Decode(&mq) != nil || dec.Decode(new(any)) != io.EOF {
+				fail(w, 400)
+				return
+			}
+			if !a.checkAdmin(r, false) {
+				fail(w, 401)
+				return
+			}
+			a.moveAdmin(w, r, op, mq)
+			return
+		}
 		limit := int64(8192)
 		if op == "sources" {
 			limit = 1 << 20
@@ -127,6 +143,8 @@ func (a *access) adminAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.Method + " " + op {
+	case "GET move-status":
+		a.moveAdmin(w, r, op, adminMoveRequest{})
 	case "POST relay-test":
 		reply(w, 200, a.measureRelay(r.Context()))
 	case "GET library":

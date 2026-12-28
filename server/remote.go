@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"liteplay/server/internal/moveproto"
 	"liteplay/server/internal/relay"
 )
 
@@ -212,11 +213,22 @@ func (w countedStream) Write(b []byte) (int, error) {
 func (a *access) playbackOnly(addr string, m *remoteMeter) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if r.Host != addr || r.Header.Get("Origin") != "" || r.Header.Get("Authorization") == "" || r.Header.Get("Cookie") != "" || r.URL.IsAbs() || r.URL.RawPath != "" {
+		if r.Host != addr || r.Header.Get("Origin") != "" || r.Header.Get("Cookie") != "" || r.URL.IsAbs() || r.URL.RawPath != "" {
 			fail(w, 403)
 			return
 		}
 		path := r.URL.Path
+		// 搬移在白名单之前精确分发：独立鉴权、独立计量，
+		// 不放宽播放白名单，也不进入播放流锁与计数。
+		// 兑换使用一次性证明，不带 Authorization，因此分发先于凭据检查。
+		if strings.HasPrefix(path, moveproto.Root+"/") {
+			a.serveMove(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") == "" {
+			fail(w, 403)
+			return
+		}
 		if path == "/probe" && m != nil && r.Method == "GET" && r.URL.RawQuery == "" {
 			m.sendProbe(w, r)
 			return

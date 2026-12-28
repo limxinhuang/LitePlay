@@ -33,6 +33,28 @@ const (
 	MaxChunk        = 4 << 20
 )
 
+// VideoExtensions 与 server/media.go 的媒体类型表保持一致（小写、含点）。
+// 接收端预检按此拒绝非视频扩展名；实施时两处必须同步修改。
+var VideoExtensions = []string{
+	".mkv", ".mp4", ".m4v", ".webm", ".avi", ".mov",
+	".ts", ".m2ts", ".mpg", ".mpeg", ".wmv", ".flv",
+}
+
+// IsVideoName 报告名称是否属于支持的媒体类型（大小写不敏感）。
+func IsVideoName(name string) bool {
+	i := strings.LastIndexByte(name, '.')
+	if i < 0 {
+		return false
+	}
+	ext := strings.ToLower(name[i:])
+	for _, e := range VideoExtensions {
+		if ext == e {
+			return true
+		}
+	}
+	return false
+}
+
 // Code 是机器可读错误码（设计 §3.5）。OK 表示成功。
 type Code string
 

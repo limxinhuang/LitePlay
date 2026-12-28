@@ -1,0 +1,75 @@
+package movesink
+
+import (
+	"database/sql"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+
+	_ "modernc.org/sqlite"
+)
+
+const schema = `
+CREATE TABLE IF NOT EXISTS move_meta (
+ key TEXT PRIMARY KEY NOT NULL,
+ value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS move_enrollments (
+ id TEXT PRIMARY KEY NOT NULL,
+ digest BLOB NOT NULL,
+ alias TEXT NOT NULL,
+ scope TEXT NOT NULL,
+ expires INTEGER NOT NULL,
+ consumed INTEGER NOT NULL DEFAULT 0,
+ device_id TEXT
+);
+CREATE TABLE IF NOT EXISTS move_devices (
+ id TEXT PRIMARY KEY NOT NULL,
+ alias TEXT NOT NULL,
+ digest BLOB NOT NULL UNIQUE,
+ generation INTEGER NOT NULL,
+ scope TEXT NOT NULL,
+ enrolled_at INTEGER NOT NULL,
+ revoked_at INTEGER,
+ last_seen INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS move_dirs (
+ id TEXT PRIMARY KEY NOT NULL,
+ path TEXT NOT NULL,
+ identity TEXT NOT NULL,
+ epoch TEXT NOT NULL,
+ created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS move_dirs_path ON move_dirs(path, epoch);
+`
+
+// openMoveDB 沿用播放侧的持久化策略：立即事务、忙等待、单连接、
+// 回滚日志（默认 synchronous=FULL）。关键提交不依赖异步缓存。
+func openMoveDB(dir string) (*sql.DB, error) {
+	name := filepath.Join(dir, "move.sqlite")
+	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
+		info, err := os.Lstat(name + suffix)
+		if err == nil && !info.Mode().IsRegular() {
+			return nil, os.ErrInvalid
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
+	path := filepath.ToSlash(name)
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate"}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec(schema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}

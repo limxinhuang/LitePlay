@@ -32,6 +32,7 @@ type access struct {
 	consoleURL string
 	host       string
 	s          *server
+	move       *moveService
 	now        func() time.Time
 	started    time.Time
 	mu         sync.Mutex
