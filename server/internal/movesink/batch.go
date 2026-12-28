@@ -147,12 +147,15 @@ func (s *Sink) nameConflicts(dirPath string, names []string) ([]string, error) {
 }
 
 // Preflight 是只读预检：同名冲突、空间与额度预估。无写入副作用。
-func (s *Sink) Preflight(deviceID, dirID string, files []moveproto.ManifestFile) (moveproto.Preflight, error) {
+func (s *Sink) Preflight(deviceID, dirID string, files []moveproto.ManifestFile, mode string) (moveproto.Preflight, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var p moveproto.Preflight
 	if err := s.checkDevice(deviceID); err != nil {
 		return p, err
+	}
+	if mode != "copy" && mode != "move" {
+		return p, ErrInvalid
 	}
 	if !s.writable {
 		return p, ErrStaging
@@ -221,21 +224,25 @@ func (s *Sink) Preflight(deviceID, dirID string, files []moveproto.ManifestFile)
 	if s.quotaLimit > 0 && p.QuotaRemaining < total {
 		return p, ErrQuota
 	}
-	if _, err := s.db.Exec(`INSERT INTO move_preflight(id,device_id,dir_id,digest,expires,estimate) VALUES(?,?,?,?,?,?)`,
-		p.PreflightID, deviceID, dirID, digest, p.Expires, estimate); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO move_preflight(id,device_id,dir_id,digest,expires,estimate,mode) VALUES(?,?,?,?,?,?,?)`,
+		p.PreflightID, deviceID, dirID, digest, p.Expires, estimate, mode); err != nil {
 		return p, err
 	}
 	return p, nil
 }
 
-// CreateBatch 冻结清单并预留空间。仅同批同摘要可重放；
+// CreateBatch 冻结清单并预留空间。仅同批同摘要同模式可重放；
 // 预检版本、目录身份、名称冲突、空间与额度在提交时再次复核。
-func (s *Sink) CreateBatch(deviceID, dirID string, raw []byte, digest, preflightID string) (moveproto.BatchStatus, error) {
+// 模式变更必须新建批次，旧授权不覆盖新清单（D04）。
+func (s *Sink) CreateBatch(deviceID, dirID string, raw []byte, digest, preflightID, mode string) (moveproto.BatchStatus, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var st moveproto.BatchStatus
 	if err := s.checkDevice(deviceID); err != nil {
 		return st, err
+	}
+	if mode != "copy" && mode != "move" {
+		return st, ErrInvalid
 	}
 	if !s.writable {
 		return st, ErrStaging
@@ -258,12 +265,12 @@ func (s *Sink) CreateBatch(deviceID, dirID string, raw []byte, digest, preflight
 	if err != nil {
 		return st, err
 	}
-	// 同批重放：同摘要返回原状态，不同摘要冲突。
+	// 同批重放：同摘要同模式返回原状态，不同摘要或模式冲突。
 	if old, err := s.loadBatch(m.BatchID); err == nil {
 		if old.DeviceID != deviceID {
 			return st, ErrDenied
 		}
-		if old.Digest != digest {
+		if old.Digest != digest || old.Mode != mode {
 			return st, ErrManifest
 		}
 		return s.statusLocked(old)
@@ -273,11 +280,11 @@ func (s *Sink) CreateBatch(deviceID, dirID string, raw []byte, digest, preflight
 	if err != nil {
 		return st, err
 	}
-	var pfDevice, pfDir, pfStored string
+	var pfDevice, pfDir, pfStored, pfMode string
 	var pfExpires int64
-	err = s.db.QueryRow(`SELECT device_id,dir_id,digest,expires FROM move_preflight WHERE id=?`, preflightID).
-		Scan(&pfDevice, &pfDir, &pfStored, &pfExpires)
-	if err != nil || pfDevice != deviceID || pfDir != dirID || pfStored != pfDigest || s.now().UnixMilli() >= pfExpires {
+	err = s.db.QueryRow(`SELECT device_id,dir_id,digest,expires,mode FROM move_preflight WHERE id=?`, preflightID).
+		Scan(&pfDevice, &pfDir, &pfStored, &pfExpires, &pfMode)
+	if err != nil || pfDevice != deviceID || pfDir != dirID || pfStored != pfDigest || pfMode != mode || s.now().UnixMilli() >= pfExpires {
 		return st, ErrManifest
 	}
 	names := []string{}
@@ -324,7 +331,7 @@ func (s *Sink) CreateBatch(deviceID, dirID string, raw []byte, digest, preflight
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(`INSERT INTO move_batches(`+batchCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		m.BatchID, deviceID, gen, s.volumeID, dirID, path, ident, s.epoch, raw, digest, "copy",
+		m.BatchID, deviceID, gen, s.volumeID, dirID, path, ident, s.epoch, raw, digest, mode,
 		moveproto.StateQueued, 1, reserved, 0, 0, "", now, now); err != nil {
 		return st, err
 	}

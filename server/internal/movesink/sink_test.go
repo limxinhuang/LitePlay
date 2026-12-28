@@ -367,7 +367,7 @@ func TestVolumeAndRestart(t *testing.T) {
 		t.Fatal("旧代次目录引用仍可用")
 	}
 	caps, err := s2.Capabilities(d.ID)
-	if err != nil || caps.MountEpoch != s2.Epoch() || !caps.CanCopy || caps.CanMove {
+	if err != nil || caps.MountEpoch != s2.Epoch() || !caps.CanCopy || !caps.CanMove {
 		t.Fatalf("能力错误: %+v %v", caps, err)
 	}
 }

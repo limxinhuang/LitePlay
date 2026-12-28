@@ -292,7 +292,7 @@ func TestMoveEnrollAndBrowse(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &capsResp); err != nil {
 		t.Fatal(err)
 	}
-	if capsResp.Code != "OK" || !capsResp.Capabilities.CanCopy || capsResp.Capabilities.CanMove {
+	if capsResp.Code != "OK" || !capsResp.Capabilities.CanCopy || !capsResp.Capabilities.CanMove {
 		t.Fatalf("能力内容 %+v", capsResp.Capabilities)
 	}
 	rootDir := capsResp.Capabilities.RootDirID

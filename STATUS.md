@@ -1,5 +1,5 @@
 # 开发交接
-最新进度见文末 M20 阶段 C（仅复制传输与发布，无源删除）。播放最近可运行版本仍为 M19：Android 0.8.3 将 0.8.2 的分段缓存用于家庭加密直连，沿用服务端 1601，待实机验证。见[家庭直连和远程原片缓冲](docs/RELAY.md)。
+最新进度见文末 M20 阶段 D（搬移删除闸门，D01–D18 确定性测试通过；真实第二客户端并发写与真实中转待实机）。播放最近可运行版本仍为 M19：Android 0.8.3 将 0.8.2 的分段缓存用于家庭加密直连，沿用服务端 1601，待实机验证。见[家庭直连和远程原片缓冲](docs/RELAY.md)。
 
 M1 至 M4 代码已交付。用户已用上一阶段家庭测试包在 2015 年 MacBook Air（macOS 12.x）和手机上验证样本播放、进度拖动及断点续播。M5 已实现 macOS 客户端工程、Intel Mac 服务端部署示例、外接盘重连和稳定性测试。默认只监听本机。Mac 原生构建、真实挂载、登录启动及整夜运行仍待验收，见 [Mac 指南](docs/MACOS.md)。电视旧版已安装并配对，用户反馈进入媒体库后方向键无响应。Android 0.5.1 已调整电视目录焦点，待电视复测。用户确认手机亮度和进度拖动正常。0.5.2 已将手机右侧纵滑改为直接调节系统媒体音量。用户反馈播放过程中会自动息屏，0.5.3 已启用 Android 播放亮屏，待实机复测。iPad Safari 尚待实测反馈。
 
@@ -544,3 +544,58 @@ HTTP 测试覆盖子目录、未知 ID、越界路径、完整 GET、HEAD、首�
 ### 下一步
 
 - 阶段 D：搬移删除闸门（清单冻结、新鲜回执+挑战、cleanup-check/cleanup-result 许可、按句柄删除 CreateFileW→FileIdInfo→删除意图→SetFileInformationByHandle(FileDispositionInfo)→关闭核实→结果入库、保护副本生命周期），D01–D18 全部通过后才开放搬移。
+
+## 2026-12-28 · M20 阶段 D · 搬移模式与删除闸门（D01–D18 确定性测试通过）
+
+### 交付
+
+- 接收端 `movesink` 清理许可与对账（cleanup.go）：`/move/v1/cleanup-check` 在设备鉴权、批次 committed 且 mode=move、未取消、回执逐项核对（摘要/提交版本/目录/卷/代次）、正式目标已发布且身份匹配后启动核验作业；作业对正式目标与保护副本分别做身份+大小+mtime+全哈希复核（保护副本另要求 nlink==1），锁内再复核授权/代次/回执/目录/双方身份后落许可（含双方 size/mtime 共 13 列）。许可 TTL 2 分钟，绑定挑战+身份+代次；同挑战幂等返回、失败稳定报错，新挑战重新核验；**只有 deleted 是终态**，failed/unknown 可用新挑战重验重发。`cleanup-result` 不再复核设备授权（撤销后仍可对账），actionID 匹配、同结果幂等、异结果拒绝；汇总区分已清理/保留/未知三计数，无记录计保留。
+- 保护副本生命周期：默认保留期 24 小时；`move-maintenance release-protect` 逐份再验身份+全哈希后单份释放，绝不递归；被篡改副本拒绝释放。`CanMove` 改为随 writable（只读接收端拒绝搬移，D18），复制模式不受影响；批次 mode 持久化，重放时摘要或模式不一致拒绝（D04）。
+- 发送端 `movesource` Windows 受控句柄原语（identity_windows.go）：CreateFile（GENERIC_READ|DELETE|READ_CONTROL，仅 FILE_SHARE_READ 共享、排除写/删除共享，FILE_FLAG_OPEN_REPARSE_POINT）→ FileIdInfo（128 位对象 ID+卷序列号）→ 父目录对象 ID+属性快照 → FindFirstStreamW/FindNextStreamW 查 ADS（仅允许 ::$DATA）→ nlink==1 → 句柄内 1 MiB 流式全哈希 → 哈希后复核身份。身份快照 `v1-卷-对象-父-父属性-大小-mtime-nlink-属性`；FAT32 无 FileIdInfo 拒绝搬移；重解析点/目录/硬链接/ADS 一律拒绝。删除用 SetFileInformationByHandle(FileDispositionInfo)，关闭后 probePath 分类：gone/different→deleted、same→failed。非 Windows 平台为占位错误（identity_other.go），不存在删除路径。
+- SQLite 清理账本（ledger.go，move-ledger.sqlite，与接收端同 DSN 纪律：immediate 事务/busy_timeout 5s/单连接/FULL 同步）：cleanup_batches + cleanup_ledger（phase pending/intent/done、result、许可挑战/有效期、notified）。failed 行重试前重置 pending；通知丢失 notified=0 重入重发；事务内不走池查询。
+- 删除闸门编排 RunCleanup（cleanup.go）：mode 校验（copy 拒绝，D01）→ 账本幂等/终态 → 通知重发 → Capabilities.CanMove → BatchStatus（cancelled 拒绝、未 committed 可重试）→ **整批屏障**（全部受控句柄+身份快照+ADS，任一失败整批保留；intent 无结果行先 probePath 崩溃对账，gone/different→unknown 整批停止待用户确认，绝不按同名补删）→ 账本 preflight → FreshReceipt → pending 项全哈希+身份复核 → cleaning → 逐文件：身份复核 → 随机挑战 waitPermit 轮询 → 许可四字段核对 → 写删除意图 → 最后检查（取消/身份/许可有效期）→ 按句柄删除 → 关闭 → 核实 → 写结果 → 通知 Pi，**任一失败即停**；finalize 把 pending 计入保留，状态 done/partial/unknown/kept/cancelled。
+- 清理运维：cleanup-status/retry/cancel/keep/confirm。取消在无账本行时也可落 cancelled；keep 把未清理项标 kept（本地决定，不通知）；confirm 仅对 unknown 批次由用户逐项确认 deleted/kept，deleted 补报 Pi；retry 只处理剩余项，deleted 永不重删。故障注入钩子（faultDelete/faultAfterDelete/faultAfterClose）为包内变量，生产 nil。
+- CLI 新增 `move`（无 -yes 拒绝并显示清单；runMove=Run+RunCleanup+三计数报告）与 cleanup-status/retry/cancel/keep/confirm（-file/-result）；resume 对 move 任务提示 cleanup-retry；dirs 显示“当前目录引用”；status 提示改“目标保护不可用”。网络层新增 cleanup-check/cleanup-result POST 路由，preflight/batches 增加 mode（缺省 copy），batchStatus 响应附 cleanup 汇总。
+- D01–D18 覆盖：D01 复制不删（引擎+接收+端到端）；D02/D03 未提交/核验失败拒绝；D04 模式重放拒绝；D05 六种回执异常；D06 状态查询先行（statusDown 劫持）；D07 同长度覆盖被许可复核捕获且保护副本完好；D08 撤销停发许可仍可对账；D09 同大小同时间替换；D10 同对象改写/硬链接/ADS；D11 独占句柄整批保留；D12 共享规则阻止写/改名/删；D13 第 2 个失败即停+重试只处理剩余；D14 四个宕机点分类；D15 取消与永久保留；D16 旧路径新对象不触碰；D17 重启幂等+通知丢失重发；D18 只读/CanMove=false 拒绝。
+
+### 实际验证（环境同阶段 A/B/C：Windows 10 x64，PowerShell 5.1，Go 1.26.12，Node 22.23.4，Playwright 经 NODE_PATH，系统 Chrome，FFmpeg 9.0.1，Flutter 3.50.4 / Dart 3.14.4，LLVM-MinGW 20261215，WSL Ubuntu；C 盘 SATA SSD，剩余约 54 GiB）
+
+| 命令（server 或 client 下） | 结果 |
+| --- | --- |
+| `gofmt -l .`、`go vet ./...`、`go mod verify`、`go build ./...` | 通过，all modules verified |
+| `go test -count=1 ./...` | 全部通过（server 47.6s；movesink 27.8s；movesource 9.6s；moveproto、movetest、relay 均 ok） |
+| `LITEPLAY_MOVE_LARGE=1 go test -count=1 -timeout 15m -run '^TestMoveCopyLargeFile$' -v .` | 通过：4296201863 字节稀疏合成文件，4 MiB 块协商，耗时 5m13s；仍为仅复制回归（源保留），搬移删除链路由端到端与单元测试覆盖 |
+| `LITEPLAY_BROWSER_TEST=1 go test -count=1 ./...` | 通过（91s；首跑与大文件测试并发时 TestHostBrowser 受 I/O 干扰失败，单独复跑通过，见下） |
+| `LITEPLAY_RELAY_DART=1 go test -p 1 -count=1 -run '^Test(DirectBufferedPlayback\|RemotePlayback\|RemoteReadOrder)$' -v .` | 3 项通过；回环探测 1848.96 Mbps |
+| `python verify-loopback.py` | 通过：仅 127.0.0.1:8080、Range、重启进度、样本哈希不变 |
+| client：`dart pub get --enforce-lockfile --offline`、`flutter analyze --no-pub`、`flutter test --no-pub`、`dart run tool/buffer_check.dart` | 依赖锁定成功、分析无问题、28 项通过、缓冲检查 PASS |
+| `CGO_ENABLED=1 CC=clang go test -p 2 -race -count=1 ./...` | 通过（63.4s），无竞态报告 |
+| `CGO_ENABLED=1 CC=clang LITEPLAY_BROWSER_TEST=1 LITEPLAY_RELAY_DART=1 go test -p 1 -race -count=1 ./...` | 完整组合通过（104.5s），无竞态报告 |
+| `CGO_ENABLED=0 GOPROXY=off` 交叉 `go build -trimpath`（windows/amd64 服务端与 CLI、darwin/amd64、linux/arm64、linux/amd64）、`go test -c -trimpath`（linux/amd64、linux/arm64）、`go vet`（linux/arm64、darwin/amd64）、`go version -m` | 均通过 |
+| WSL Ubuntu 运行 linux/amd64 测试二进制 `-test.v` | server 52 项通过、9 项跳过、0 失败；movesink 30 项通过、0 跳过、0 失败（首跑 /mnt/c 未就绪与管道日志丢失，单命令内复制+运行+重定向复核一致） |
+| CLI 离线冒烟 + 在线冒烟（临时目录+合成数据，用后清理） | 离线：move 无 -yes 拒绝、清理命令无账本时中文报错；在线：自建 127.0.0.1:7099 监听（绑定协议硬性要求 7099），go build CLI 二进制后 import→enroll→move -yes→cleanup-status 全链路通过，批次号完整显示，秘密不回显 |
+
+新增顶层测试 32 项：movesink 11 项（copy 拒绝、许可生命周期/过期、目标篡改、撤销对账、结果规则、保护副本生命周期/篡改、failed 重试、模式重放、只读拒绝）；movesource 18 项（copy 不删、幂等、未提交拒绝、核验失败、六种回执异常子测试、状态先行、许可拒绝/绑定三异常、同大小同时间替换、同对象改写+硬链接+ADS、独占句柄、共享规则阻止、第 2 个失败即停+重试、四宕机点子测试、取消与永久保留、旧路径新对象、无保护拒绝、通知丢失）；server 3 项（真实钉扎 TLS 端到端搬移+清理+保护副本释放+重启幂等、copy 模式源保留、CLI 在线冒烟）。
+
+### 失败与修复
+
+- 许可快速复核漏判原地改写（D07 首跑失败“改写后核验应失败: done”）：fileKey 只含卷+对象 ID，同对象同长度覆盖被误判身份未变而幂等返回旧许可。修复：move_cleanups 增加 target/protect 的 size/mtime 四列，签发时记录，快速复核与签发前复核均比较四项（对象 ID+大小+mtime）。
+- 冻结即报“源文件已变化”：identityOfHandle 不填父目录字段，快照 String() 与哈希后复核永远不等。修复：identityOfHandle(h, path) 内部调 parentIdentity 补全父对象 ID+属性，四处调用点同步。
+- failed 项重试无效（D13/D16 首跑失败）：writeLedgerIntent/Result 的 WHERE result='' 对已 failed 行不生效。修复：RunCleanup 入口通知重发后把 failed 行重置 pending。
+- 接收端 failed 后新挑战拿不到许可：CleanupCheck/runCleanupVerify 把任何非空 result 当终态。修复：只有 deleted 终态；签发 UPSERT 重置 result=''；recordCleanupFailure 加 WHERE result<>'deleted' 防轮询忙循环。
+- 崩溃后原件缺失在屏障误报 DeleteDenied：屏障对 intent 无结果行先 probePath 分类，gone/different→unknown 整批停止待用户确认，绝不按同名补删（D16）。
+- finalize 漏计保留（TestCleanupPermitDenied Retained=1 非 2）：pending 项未计入保留，finalize 补 retained+=pending。
+- 编译与断言修正：x/sys 导出名为 windows.CreateFile（非 CreateFileW）；测试 ts 闭包自引用改先声明后赋值；q["batchId"] 补类型断言；CLI 冒烟批次号解析限定“已登记”行；引擎测试夹具补 ImportBinding+token.bin；TestCleanupSourceReplaced/HandleUnavailable 断言改查剩余项与 Lstat；阶段 C 的 CanMove 恒 false 断言按阶段 D 语义更新。
+- CLI 在线冒烟“端点端口不符”：ParseBinding 硬性要求 RelayPort==7099，测试改为自建 7099 监听（端口被占用则 Skip）。TestMoveDeniedWhenTargetReadOnly 因同数据目录双实例冲突设计不当，删除，改引擎假端 CanMove=false 覆盖 D18。
+- 浏览器组合首跑 TestHostBrowser 失败（401+#enter not stable）：与大文件测试并发 I/O 致 Chrome 不稳定；大文件结束后单独复跑通过，完整浏览器套件无并发复跑全绿，判定环境干扰非代码回归。
+- WSL 首跑计数 51 且管道日志丢失（/tmp 跨会话清理+systemd 警告）：单命令内 cp+运行+重定向复核 52/9/0；movesink 二进制首跑 cp 失败因 /mnt/c 未就绪，重试 30/0/0。
+
+### 实机待测与限制
+
+- D01–D18 全部有确定性测试（临时目录+合成数据+故障注入）。D07 的真实第二 SMB 客户端并发写未实机验证，当前保护措施为保护副本+删前全哈希重核验+许可 size/mtime 复核；真实中转 7099 隧道的 move/cleanup 全链路未实机（本轮在线冒烟为本地自建 7099 监听+自签钉扎 TLS 等价覆盖）。
+- 大文件搬移+删除组合未用 4 GiB 样本覆盖（大文件测试仍为仅复制回归）；删除闸门与文件尺寸无关（流式哈希），但大样本搬移全链路留待实机。DPAPI 跨用户、真实 ENOSPC、树莓派真实换盘、macOS 接收端仍未测。
+- 未接触真实媒体、线上中转、树莓派或公司服务器；未安装服务、未改防火墙/路由器/系统服务。测试仅用临时目录与合成数据，用后清理。
+
+### 下一步
+
+- 阶段 E：可运维交付（SCM 服务模式+命名管道 SID 鉴权、Flutter 搬移界面、管理页搬移卡片、agent.py 助手生命周期、签名升级包构建号 2001、回退说明）。F 中转迁移需公司授权，不在本轮范围。

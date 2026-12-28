@@ -165,6 +165,10 @@ func (a *access) serveMove(w http.ResponseWriter, r *http.Request) {
 		m.control(w, r, m.resume)
 	case path == "/cancel" && r.Method == "POST":
 		m.control(w, r, m.cancel)
+	case path == "/cleanup-check" && r.Method == "POST":
+		m.control(w, r, m.cleanupCheck)
+	case path == "/cleanup-result" && r.Method == "POST":
+		m.control(w, r, m.cleanupResult)
 	case path == "/chunk" && r.Method == "PUT":
 		m.chunk(w, r)
 	default:
@@ -190,21 +194,26 @@ func (m *moveService) control(w http.ResponseWriter, r *http.Request, op func(ht
 
 // moveControl 是控制请求的公共字段。业务字段按操作附加。
 type moveControl struct {
-	Protocol    int                      `json:"protocol"`
-	RequestID   string                   `json:"requestId"`
-	DirID       string                   `json:"dirId,omitempty"`
-	Cursor      string                   `json:"cursor,omitempty"`
-	PageSize    int                      `json:"pageSize,omitempty"`
-	BatchID     string                   `json:"batchId,omitempty"`
-	FileID      string                   `json:"fileId,omitempty"`
-	Digest      string                   `json:"digest,omitempty"`
-	PreflightID string                   `json:"preflightId,omitempty"`
-	Challenge   string                   `json:"challenge,omitempty"`
-	Manifest    string                   `json:"manifest,omitempty"` // 冻结清单规范字节的 base64
-	Revision    int64                    `json:"revision,omitempty"`
-	Size        int64                    `json:"size,omitempty"`
-	SHA256      string                   `json:"sha256,omitempty"`
-	Files       []moveproto.ManifestFile `json:"files,omitempty"`
+	Protocol         int                      `json:"protocol"`
+	RequestID        string                   `json:"requestId"`
+	DirID            string                   `json:"dirId,omitempty"`
+	Cursor           string                   `json:"cursor,omitempty"`
+	PageSize         int                      `json:"pageSize,omitempty"`
+	BatchID          string                   `json:"batchId,omitempty"`
+	FileID           string                   `json:"fileId,omitempty"`
+	Digest           string                   `json:"digest,omitempty"`
+	PreflightID      string                   `json:"preflightId,omitempty"`
+	Challenge        string                   `json:"challenge,omitempty"`
+	Manifest         string                   `json:"manifest,omitempty"` // 冻结清单规范字节的 base64
+	Revision         int64                    `json:"revision,omitempty"`
+	Size             int64                    `json:"size,omitempty"`
+	SHA256           string                   `json:"sha256,omitempty"`
+	Files            []moveproto.ManifestFile `json:"files,omitempty"`
+	Mode             string                   `json:"mode,omitempty"` // copy 或 move；缺省 copy
+	ReceiptID        string                   `json:"receiptId,omitempty"`
+	ActionID         string                   `json:"actionId,omitempty"`
+	Result           string                   `json:"result,omitempty"`
+	ExpectedIdentity string                   `json:"expectedIdentity,omitempty"`
 }
 
 func (m *moveService) capabilities(w http.ResponseWriter, r *http.Request, device movesink.Device, c moveControl) {
@@ -284,7 +293,11 @@ func moveOpFail(w http.ResponseWriter, requestID string, err error) {
 }
 
 func (m *moveService) preflight(w http.ResponseWriter, r *http.Request, device movesink.Device, c moveControl) {
-	p, err := m.sink.Preflight(device.ID, c.DirID, c.Files)
+	mode := c.Mode
+	if mode == "" {
+		mode = "copy"
+	}
+	p, err := m.sink.Preflight(device.ID, c.DirID, c.Files, mode)
 	if err != nil {
 		// 冲突/空间/额度也返回预检结果供界面解释。
 		if p.PreflightID != "" || len(p.Conflicts) > 0 {
@@ -305,7 +318,11 @@ func (m *moveService) batches(w http.ResponseWriter, r *http.Request, device mov
 		moveFail(w, c.RequestID, 400, moveproto.Invalid, 0)
 		return
 	}
-	st, err := m.sink.CreateBatch(device.ID, c.DirID, raw, c.Digest, c.PreflightID)
+	mode := c.Mode
+	if mode == "" {
+		mode = "copy"
+	}
+	st, err := m.sink.CreateBatch(device.ID, c.DirID, raw, c.Digest, c.PreflightID, mode)
 	if err != nil {
 		moveOpFail(w, c.RequestID, err)
 		return
@@ -319,7 +336,8 @@ func (m *moveService) batchStatus(w http.ResponseWriter, r *http.Request, device
 		moveOpFail(w, c.RequestID, err)
 		return
 	}
-	reply(w, 200, map[string]any{"requestId": c.RequestID, "code": moveproto.OK, "status": st})
+	cleanup, _ := m.sink.CleanupOverview(c.BatchID)
+	reply(w, 200, map[string]any{"requestId": c.RequestID, "code": moveproto.OK, "status": st, "cleanup": cleanup})
 }
 
 func (m *moveService) seal(w http.ResponseWriter, r *http.Request, device movesink.Device, c moveControl) {
@@ -357,6 +375,26 @@ func (m *moveService) resume(w http.ResponseWriter, r *http.Request, device move
 }
 func (m *moveService) cancel(w http.ResponseWriter, r *http.Request, device movesink.Device, c moveControl) {
 	m.transition(w, device, c, "cancel")
+}
+
+// cleanupCheck 签发单文件在线清理许可（短请求启动核验，轮询取许可）。
+func (m *moveService) cleanupCheck(w http.ResponseWriter, r *http.Request, device movesink.Device, c moveControl) {
+	res, err := m.sink.CleanupCheck(device.ID, c.BatchID, c.ReceiptID, c.FileID, c.Challenge, c.ExpectedIdentity)
+	if err != nil {
+		moveOpFail(w, c.RequestID, err)
+		return
+	}
+	reply(w, 200, map[string]any{"requestId": c.RequestID, "code": moveproto.OK, "cleanup": res})
+}
+
+// cleanupResult 记录清理结果，仅作对账与保护副本生命周期管理。
+func (m *moveService) cleanupResult(w http.ResponseWriter, r *http.Request, device movesink.Device, c moveControl) {
+	sum, err := m.sink.CleanupResult(device.ID, c.BatchID, c.FileID, c.ActionID, c.Result)
+	if err != nil {
+		moveOpFail(w, c.RequestID, err)
+		return
+	}
+	reply(w, 200, map[string]any{"requestId": c.RequestID, "code": moveproto.OK, "cleanup": sum})
 }
 
 func (m *moveService) transition(w http.ResponseWriter, device movesink.Device, c moveControl, action string) {
@@ -572,17 +610,31 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 		}
 		w.WriteHeader(204)
 	case "move-maintenance":
-		// 仅允许核对与清理明确归属的未提交暂存；不能传任意文件路径。
-		if req.Action != "cleanup-staging" || req.Batch == "" {
+		// 仅允许核对与清理明确归属的未提交暂存，或释放已过保留期的保护副本；
+		// 不能传任意文件路径。
+		if req.Batch == "" {
 			fail(w, 400)
 			return
 		}
-		if err := m.sink.CleanupStaging(req.Batch); err != nil {
-			status, _, _ := moveMapErr(err)
-			fail(w, status)
-			return
+		switch req.Action {
+		case "cleanup-staging":
+			if err := m.sink.CleanupStaging(req.Batch); err != nil {
+				status, _, _ := moveMapErr(err)
+				fail(w, status)
+				return
+			}
+			w.WriteHeader(204)
+		case "release-protect":
+			n, err := m.sink.ReleaseProtect(req.Batch)
+			if err != nil {
+				status, _, _ := moveMapErr(err)
+				fail(w, status)
+				return
+			}
+			reply(w, 200, map[string]any{"released": n})
+		default:
+			fail(w, 400)
 		}
-		w.WriteHeader(204)
 	default:
 		fail(w, 404)
 	}

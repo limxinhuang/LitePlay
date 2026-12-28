@@ -93,7 +93,8 @@ CREATE TABLE IF NOT EXISTS move_preflight (
  dir_id TEXT NOT NULL,
  digest TEXT NOT NULL,
  expires INTEGER NOT NULL,
- estimate INTEGER NOT NULL
+ estimate INTEGER NOT NULL,
+ mode TEXT NOT NULL DEFAULT 'copy'
 );
 CREATE TABLE IF NOT EXISTS move_quota (
  month TEXT PRIMARY KEY NOT NULL,
@@ -120,6 +121,25 @@ CREATE TABLE IF NOT EXISTS move_ops (
  error TEXT NOT NULL DEFAULT '',
  created INTEGER NOT NULL,
  updated INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS move_cleanups (
+ batch_id TEXT NOT NULL,
+ file_id TEXT NOT NULL,
+ action_id TEXT NOT NULL,
+ receipt_id TEXT NOT NULL,
+ challenge TEXT NOT NULL,
+ generation INTEGER NOT NULL,
+ target_identity TEXT NOT NULL,
+ protect_identity TEXT NOT NULL,
+ target_size INTEGER NOT NULL DEFAULT 0,
+ target_mtime INTEGER NOT NULL DEFAULT 0,
+ protect_size INTEGER NOT NULL DEFAULT 0,
+ protect_mtime INTEGER NOT NULL DEFAULT 0,
+ permit_expires INTEGER NOT NULL,
+ result TEXT NOT NULL DEFAULT '',
+ result_time INTEGER NOT NULL DEFAULT 0,
+ protect_released INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY (batch_id, file_id)
 );
 `
 

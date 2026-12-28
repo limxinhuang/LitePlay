@@ -80,6 +80,9 @@ type Sink struct {
 	jobCancel context.CancelFunc
 	jobsWG    sync.WaitGroup
 	jobs      map[string]bool // opID -> 运行中
+	// 清理核验任务参数与保护副本恢复保留期。
+	cleanupParams    map[string]cleanupJobParams
+	protectRetention time.Duration
 	// 测试故障注入与慢读模拟（生产为 nil/0）。
 	readDelay         time.Duration
 	faultAfterWrite   func() error
@@ -113,7 +116,8 @@ func Open(cfg Config) (*Sink, error) {
 	}
 	s := &Sink{rootPath: resolved, root: root, volumeID: cfg.VolumeID,
 		volumeAlias: cfg.VolumeAlias, scopePath: filepath.ToSlash(cfg.Scope), now: cfg.Now,
-		jobs: map[string]bool{}}
+		jobs: map[string]bool{}, cleanupParams: map[string]cleanupJobParams{},
+		protectRetention: DefaultProtectRetention}
 	s.jobCtx, s.jobCancel = context.WithCancel(context.Background())
 	if err := os.MkdirAll(cfg.DataDir, 0700); err != nil {
 		root.Close()
@@ -535,7 +539,8 @@ func systemFolder(name string) bool {
 // Limits 公布实际资源限制。
 type Limits = moveproto.Limits
 
-// Capabilities 是能力响应。CanMove 在删除闸门与保护验证通过前恒为 false。
+// Capabilities 是能力响应。CanMove=writable（暂存归属已在 Open 时验证）；
+// 实际删除由引擎侧整批闸门逐批把关。
 type Capabilities = moveproto.Capabilities
 
 // Capabilities 复核设备授权后返回当前卷能力。
@@ -557,7 +562,7 @@ func (s *Sink) capabilitiesLocked() Capabilities {
 	return Capabilities{
 		VolumeAlias: s.volumeAlias, VolumeID: s.volumeID, MountEpoch: s.epoch,
 		ScopeID: s.scopeID, RootDirID: s.scopeID, FreeBytes: free,
-		Writable: s.writable, CanCopy: s.writable, CanMove: false, MaxMbps: s.maxMbps,
+		Writable: s.writable, CanCopy: s.writable, CanMove: s.writable, MaxMbps: s.maxMbps,
 		Limits: Limits{MaxBatchFiles: moveproto.MaxBatchFiles, MaxDirPage: moveproto.MaxDirPage,
 			// ChunkBytes 是可接受块上限；建议默认值仍为 DefaultChunk（512 KiB），
 			// 发送端默认用建议值，大文件可显式协商到上限以摊薄每块持久化开销。

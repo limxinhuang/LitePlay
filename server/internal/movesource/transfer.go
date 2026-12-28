@@ -20,17 +20,18 @@ import (
 )
 
 // SourceFile 是选定的本机源文件。路径与身份快照只留在本机，
-// 不进入清单、日志或网络请求。
+// 不进入清单、日志或网络请求。Identity 仅搬移模式冻结时填充。
 type SourceFile struct {
-	Path    string `json:"path"`
-	Name    string `json:"name"`
-	FileID  string `json:"fileId"`
-	Size    int64  `json:"size"`
-	SHA256  string `json:"sha256"`
-	ModTime int64  `json:"modTime"`
+	Path     string `json:"path"`
+	Name     string `json:"name"`
+	FileID   string `json:"fileId"`
+	Size     int64  `json:"size"`
+	SHA256   string `json:"sha256"`
+	ModTime  int64  `json:"modTime"`
+	Identity string `json:"identity,omitempty"`
 }
 
-// Task 是持久化的复制任务（不含凭据）。阶段 C 只有 copy 模式。
+// Task 是持久化的任务（不含凭据）。Mode 在冻结时确定：copy 或 move。
 type Task struct {
 	BatchID  string       `json:"batchId"`
 	DirID    string       `json:"dirId"`
@@ -69,17 +70,33 @@ func (o RunOptions) withDefaults() RunOptions {
 	return o
 }
 
-// Prepare 校验并哈希本机源文件，冻结清单。拒绝零字节、非视频、
+// Prepare 校验并哈希本机源文件，冻结仅复制清单。拒绝零字节、非视频、
 // 非常规文件与批内重名；哈希期间文件变化视为源已变化。
 func (e *Engine) Prepare(paths []string, dirID string) (*Task, error) {
+	return e.prepare(paths, dirID, "copy")
+}
+
+// PrepareMove 冻结搬移清单。模式在冻结时确定；改为搬移或改回仅复制
+// 都必须新建批次并重新确认，旧授权不覆盖新清单（D04）。
+func (e *Engine) PrepareMove(paths []string, dirID string) (*Task, error) {
+	return e.prepare(paths, dirID, "move")
+}
+
+func (e *Engine) prepare(paths []string, dirID, mode string) (*Task, error) {
 	if len(paths) == 0 || len(paths) > moveproto.MaxBatchFiles {
 		return nil, errors.New("文件数量需在 1 至 100 之间")
+	}
+	if mode != "copy" && mode != "move" {
+		return nil, errors.New("模式不合法")
 	}
 	caps, err := e.Capabilities()
 	if err != nil {
 		return nil, err
 	}
-	task := &Task{BatchID: randomRequestID(), DirID: dirID, Mode: "copy", Created: e.now().UnixMilli()}
+	if mode == "move" && !caps.CanMove {
+		return nil, &Error{Code: moveproto.Denied, Message: "目标保护不可用，当前仅支持复制"}
+	}
+	task := &Task{BatchID: randomRequestID(), DirID: dirID, Mode: mode, Created: e.now().UnixMilli()}
 	seen := map[string]bool{}
 	m := moveproto.Manifest{Protocol: moveproto.Version, BatchID: task.BatchID, DirID: dirID, Files: []moveproto.ManifestFile{}}
 	for i, p := range paths {
@@ -99,12 +116,25 @@ func (e *Engine) Prepare(paths []string, dirID string) (*Task, error) {
 			return nil, errors.New("批内存在重名文件")
 		}
 		seen[key] = true
-		sum, modTime, err := hashSource(p, li)
-		if err != nil {
-			return nil, err
+		var sum string
+		var modTime int64
+		var identity string
+		if mode == "move" {
+			// 搬移冻结需要对象级身份快照（卷/对象 ID/父目录/链接/数据流）。
+			id, s, err := snapshotAndHash(context.Background(), p)
+			if err != nil {
+				return nil, fmt.Errorf("第 %d 个文件无法冻结搬移身份：%w", i+1, err)
+			}
+			sum, modTime, identity = s, id.ModTime, id.String()
+		} else {
+			var err error
+			sum, modTime, err = hashSource(p, li)
+			if err != nil {
+				return nil, err
+			}
 		}
 		fileID := randomRequestID()
-		task.Files = append(task.Files, SourceFile{Path: p, Name: name, FileID: fileID, Size: li.Size(), SHA256: sum, ModTime: modTime})
+		task.Files = append(task.Files, SourceFile{Path: p, Name: name, FileID: fileID, Size: li.Size(), SHA256: sum, ModTime: modTime, Identity: identity})
 		m.Files = append(m.Files, moveproto.ManifestFile{FileID: fileID, Name: name, Size: li.Size(), SHA256: sum, Order: i})
 	}
 	// VolumeID 由能力响应填充。
@@ -172,7 +202,7 @@ func (e *Engine) LoadTask(batchID string) (*Task, error) {
 	return &t, nil
 }
 
-// Submit 预检并提交冻结清单。仅同批同摘要可重放。
+// Submit 预检并提交冻结清单。仅同批同摘要同模式可重放。
 func (e *Engine) Submit(t *Task) error {
 	files := make([]moveproto.ManifestFile, 0, len(t.Files))
 	for i, f := range t.Files {
@@ -184,7 +214,7 @@ func (e *Engine) Submit(t *Task) error {
 		Message   string              `json:"message"`
 	}
 	req := map[string]any{"protocol": moveproto.Version, "requestId": randomRequestID(),
-		"dirId": t.DirID, "files": files}
+		"dirId": t.DirID, "files": files, "mode": t.Mode}
 	if err := e.call("/preflight", req, &pf, true); err != nil {
 		return err
 	}
@@ -197,7 +227,7 @@ func (e *Engine) Submit(t *Task) error {
 	}
 	req = map[string]any{"protocol": moveproto.Version, "requestId": randomRequestID(),
 		"dirId": t.DirID, "manifest": base64.StdEncoding.EncodeToString(t.Manifest),
-		"digest": t.Digest, "preflightId": pf.Preflight.PreflightID}
+		"digest": t.Digest, "preflightId": pf.Preflight.PreflightID, "mode": t.Mode}
 	if err := e.call("/batches", req, &resp, true); err != nil {
 		return err
 	}
@@ -297,9 +327,68 @@ func (e *Engine) PutChunk(batchID, fileID, epoch string, offset int64, data []by
 	return out.DurableOffset, nil
 }
 
-// Run 执行复制：按文件顺序分块上传（只信服务端 durableOffset），
+// CleanupCheck 查询单文件在线清理许可。核验用短请求启动、状态轮询；
+// 许可只绑定本次挑战与当前身份，不含任何路径。
+func (e *Engine) CleanupCheck(batchID, receiptID, fileID, challenge, expectedIdentity string) (moveproto.CleanupCheckResult, error) {
+	var resp struct {
+		Code    string                       `json:"code"`
+		Cleanup moveproto.CleanupCheckResult `json:"cleanup"`
+		Message string                       `json:"message"`
+	}
+	req := map[string]any{"protocol": moveproto.Version, "requestId": randomRequestID(),
+		"batchId": batchID, "receiptId": receiptID, "fileId": fileID,
+		"challenge": challenge, "expectedIdentity": expectedIdentity}
+	if err := e.call("/cleanup-check", req, &resp, true); err != nil {
+		return moveproto.CleanupCheckResult{}, err
+	}
+	if resp.Code != string(moveproto.OK) {
+		return moveproto.CleanupCheckResult{}, &Error{Code: moveproto.Code(resp.Code), Message: resp.Message}
+	}
+	return resp.Cleanup, nil
+}
+
+// CleanupResult 上报清理结果。仅作对账；源清理事实以本机账本为准。
+func (e *Engine) CleanupResult(batchID, fileID, actionID, result string) (moveproto.CleanupSummary, error) {
+	var resp struct {
+		Code    string                   `json:"code"`
+		Cleanup moveproto.CleanupSummary `json:"cleanup"`
+		Message string                   `json:"message"`
+	}
+	req := map[string]any{"protocol": moveproto.Version, "requestId": randomRequestID(),
+		"batchId": batchID, "fileId": fileID, "actionId": actionID, "result": result}
+	if err := e.call("/cleanup-result", req, &resp, true); err != nil {
+		return moveproto.CleanupSummary{}, err
+	}
+	if resp.Code != string(moveproto.OK) {
+		return moveproto.CleanupSummary{}, &Error{Code: moveproto.Code(resp.Code), Message: resp.Message}
+	}
+	return resp.Cleanup, nil
+}
+
+// FreshReceipt 主动经已验证端点查询绑定新挑战的整批凭据并逐项核对。
+func (e *Engine) FreshReceipt(t *Task, caps moveproto.Capabilities) (*moveproto.Receipt, error) {
+	var challengeBytes [16]byte
+	rand.Read(challengeBytes[:])
+	challenge := hex.EncodeToString(challengeBytes[:])
+	var recResp struct {
+		Code    string            `json:"code"`
+		Receipt moveproto.Receipt `json:"receipt"`
+	}
+	req := map[string]any{"protocol": moveproto.Version, "requestId": randomRequestID(),
+		"batchId": t.BatchID, "digest": t.Digest, "challenge": challenge}
+	if err := e.call("/receipt", req, &recResp, true); err != nil {
+		return nil, err
+	}
+	if err := verifyReceipt(&recResp.Receipt, t, challenge, caps); err != nil {
+		return nil, err
+	}
+	return &recResp.Receipt, nil
+}
+
+// Run 执行传输：按文件顺序分块上传（只信服务端 durableOffset），
 // 收齐后等待目标盘回读，发布，最后主动查询并逐项核对整批回执。
-// 网络失败先查状态再续传；退避带抖动，不忙循环。阶段 C 不删除任何源文件。
+// 网络失败先查状态再续传；退避带抖动，不忙循环。
+// Run 本身不删除任何源文件；搬移模式的清理由独立删除闸门执行。
 func (e *Engine) Run(ctx context.Context, t *Task, opts RunOptions) (*moveproto.Receipt, error) {
 	opts = opts.withDefaults()
 	caps, err := e.Capabilities()
@@ -389,22 +478,7 @@ func (e *Engine) Run(ctx context.Context, t *Task, opts RunOptions) (*moveproto.
 		}
 	}
 	// 新鲜回执：一次性挑战，逐项核对。
-	var challengeBytes [16]byte
-	rand.Read(challengeBytes[:])
-	challenge := hex.EncodeToString(challengeBytes[:])
-	var recResp struct {
-		Code    string            `json:"code"`
-		Receipt moveproto.Receipt `json:"receipt"`
-	}
-	req = map[string]any{"protocol": moveproto.Version, "requestId": randomRequestID(),
-		"batchId": t.BatchID, "digest": t.Digest, "challenge": challenge}
-	if err := e.call("/receipt", req, &recResp, true); err != nil {
-		return nil, err
-	}
-	if err := verifyReceipt(&recResp.Receipt, t, challenge, caps); err != nil {
-		return nil, err
-	}
-	return &recResp.Receipt, nil
+	return e.FreshReceipt(t, caps)
 }
 
 // uploadFile 从服务端 durableOffset 续传单个文件。网络失败先查状态，

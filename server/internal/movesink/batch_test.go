@@ -34,11 +34,11 @@ func makeBatch(t testing.TB, s *Sink, deviceID, dirID string, names []string, da
 	if err != nil {
 		t.Fatal(err)
 	}
-	pf, err := s.Preflight(deviceID, dirID, m.Files)
+	pf, err := s.Preflight(deviceID, dirID, m.Files, "copy")
 	if err != nil {
 		t.Fatalf("预检失败: %v", err)
 	}
-	if _, err := s.CreateBatch(deviceID, dirID, raw, digest, pf.PreflightID); err != nil {
+	if _, err := s.CreateBatch(deviceID, dirID, raw, digest, pf.PreflightID, "copy"); err != nil {
 		t.Fatalf("登记失败: %v", err)
 	}
 	return batchID, raw, digest
@@ -594,24 +594,24 @@ func TestBatchLimits(t *testing.T) {
 	for i := range names101 {
 		m.Files = append(m.Files, moveproto.ManifestFile{FileID: randomID(), Name: names101[i], Size: 16, SHA256: movetest.Checksum(datas101[i]), Order: i})
 	}
-	if _, err := s.Preflight(d.ID, s.ScopeID(), m.Files); err == nil {
+	if _, err := s.Preflight(d.ID, s.ScopeID(), m.Files, "copy"); err == nil {
 		t.Fatal("101 文件未拒绝")
 	}
 	// 零字节、非视频、重名拒绝。
-	if _, err := s.Preflight(d.ID, s.ScopeID(), []moveproto.ManifestFile{{Name: "z.mkv", Size: 0, Order: 0}}); err == nil {
+	if _, err := s.Preflight(d.ID, s.ScopeID(), []moveproto.ManifestFile{{Name: "z.mkv", Size: 0, Order: 0}}, "copy"); err == nil {
 		t.Fatal("零字节未拒绝")
 	}
-	if _, err := s.Preflight(d.ID, s.ScopeID(), []moveproto.ManifestFile{{Name: "z.txt", Size: 10, Order: 0}}); err == nil {
+	if _, err := s.Preflight(d.ID, s.ScopeID(), []moveproto.ManifestFile{{Name: "z.txt", Size: 10, Order: 0}}, "copy"); err == nil {
 		t.Fatal("非视频未拒绝")
 	}
-	if _, err := s.Preflight(d.ID, s.ScopeID(), []moveproto.ManifestFile{{Name: "A.mkv", Size: 10, Order: 0}, {Name: "a.mkv", Size: 10, Order: 1}}); err == nil {
+	if _, err := s.Preflight(d.ID, s.ScopeID(), []moveproto.ManifestFile{{Name: "A.mkv", Size: 10, Order: 0}, {Name: "a.mkv", Size: 10, Order: 1}}, "copy"); err == nil {
 		t.Fatal("批内重名未拒绝")
 	}
 	// 目标已有同名：预检报告冲突。
 	if err := os.WriteFile(filepath.Join(tree.Target, "占.mkv"), []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	pf, err := s.Preflight(d.ID, s.ScopeID(), []moveproto.ManifestFile{{Name: "占.mkv", Size: 10, Order: 0}})
+	pf, err := s.Preflight(d.ID, s.ScopeID(), []moveproto.ManifestFile{{Name: "占.mkv", Size: 10, Order: 0}}, "copy")
 	if !errors.Is(err, ErrNameConflict) || len(pf.Conflicts) != 1 {
 		t.Fatalf("同名冲突 %v %+v", err, pf)
 	}

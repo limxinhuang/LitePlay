@@ -68,7 +68,7 @@ func engineTLSFixture(t *testing.T) (*movesource.Engine, *moveService, *httptest
 }
 
 // B01/B02 端到端：导入 → 兑换 → 能力 → 目录浏览，全程真实 TLS；
-// 搬移不消费播放额度；CanMove 恒 false。
+// 搬移不消费播放额度；可写目标 CanMove=true（删除闸门在引擎侧逐批把关）。
 func TestMoveEngineEndToEnd(t *testing.T) {
 	eng, m, _, meter := engineTLSFixture(t)
 	st, err := eng.Enroll("公司电脑")
@@ -83,7 +83,7 @@ func TestMoveEngineEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("能力查询失败: %v", err)
 	}
-	if !caps.CanCopy || caps.CanMove || !caps.Writable {
+	if !caps.CanCopy || !caps.CanMove || !caps.Writable {
 		t.Fatalf("能力不符: %+v", caps)
 	}
 	page, err := eng.Dirs("", "")

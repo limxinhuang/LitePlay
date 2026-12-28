@@ -12,7 +12,8 @@ type Limits struct {
 	MinChunkBytes int `json:"minChunkBytes"`
 }
 
-// Capabilities 是能力响应。CanMove 在删除闸门与保护验证通过前恒为 false。
+// Capabilities 是能力响应。CanMove 表示目标可写且暂存归属已验证；
+// 实际删除仍受引擎侧整批删除闸门约束（契约 5.2/5.3）。
 type Capabilities struct {
 	VolumeAlias string   `json:"volumeAlias"`
 	VolumeID    string   `json:"volumeId"`
@@ -161,4 +162,42 @@ type Receipt struct {
 	CommitVersion int64         `json:"commitVersion"`
 	Protection    string        `json:"protection"`
 	Expires       int64         `json:"expires"`
+}
+
+// 清理许可与结果。许可只绑定单文件、本次挑战与当前身份，
+// 不含任何 Windows 路径；结果仅作对账，源清理事实以 Windows 账本为准。
+const (
+	CleanupVerifying = "verifying"
+	CleanupReady     = "ready"
+
+	CleanupDeleted = "deleted"
+	CleanupFailed  = "failed"
+	CleanupUnknown = "unknown"
+	CleanupKept    = "kept"
+)
+
+// CleanupPermit 是单文件在线清理许可。
+type CleanupPermit struct {
+	ActionID       string `json:"actionId"`
+	FileID         string `json:"fileId"`
+	Challenge      string `json:"challenge"`
+	TargetIdentity string `json:"targetIdentity"`
+	Expires        int64  `json:"expires"`
+}
+
+// CleanupCheckResult 是 cleanup-check 的权威应答。
+// 重新核验用短请求启动、状态轮询；许可只在核验完成后签发。
+type CleanupCheckResult struct {
+	State  string         `json:"state"`
+	OpID   string         `json:"opId,omitempty"`
+	Permit *CleanupPermit `json:"permit,omitempty"`
+}
+
+// CleanupSummary 是批次清理计数（两个结论分开显示）。
+type CleanupSummary struct {
+	Deleted  int  `json:"deleted"`
+	Retained int  `json:"retained"`
+	Unknown  int  `json:"unknown"`
+	Kept     int  `json:"kept"`
+	Complete bool `json:"complete"`
 }
