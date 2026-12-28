@@ -169,6 +169,7 @@ function login(change=false, initial=false) {
   if (!initial) $('auth').reset();
   $('secret').value='';
   $('moveAlias').value='';
+  $('moveFingerprint').textContent='';
   $('moveScanHint').textContent='';
   moveCfgVersion=0;moveWasEnabled=false;moveLastScope='.';
 }
@@ -349,7 +350,7 @@ async function moveStatus(){
     const controls=['moveEnabled','moveScope','moveMbps','moveQuota','movePriority','saveMove','stopMove','moveAlias','moveBind','moveScan'];
     if(!info){
       badge('moveState','未运行',false);
-      $('moveNote').textContent='播放服务未启用搬移接收助手。普通播放不受影响。';
+      $('moveNote').textContent='接收助手未运行。请先在文件共享页启用可写共享。旧版升级后需重新应用原共享范围，普通播放不受影响。';
       $('moveDeps').replaceChildren();
       $('moveUsage').textContent='';
       for(const id of controls)$(id).disabled=true;
@@ -442,6 +443,7 @@ $('stopMove').onclick=busy(async()=>{
   return '已停止接收搬移。';
 });
 $('moveBind').onclick=busy(async()=>{
+  $('moveFingerprint').textContent='';
   const alias=$('moveAlias').value.trim();
   if(!alias||[...alias].length>32)throw Error('设备别名需 1 至 32 个字符。');
   const res=await fetch('/admin/api/move-enroll',{method:'POST',headers:{'X-LitePlay':'1','Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({alias,scope:$('moveScope').value})});
@@ -449,6 +451,9 @@ $('moveBind').onclick=busy(async()=>{
   if(res.status===409)throw Error('请先完成中转绑定，再签发搬移绑定文件。');
   if(!res.ok)throw Error('签发失败，请刷新后重试。');
   const blob=await res.blob();
+  const {fingerprint}=JSON.parse(await blob.text());
+  if(!/^[0-9A-F]{4}(?:-[0-9A-F]{4}){3}$/.test(fingerprint))throw Error('绑定文件不完整，请重新生成。');
+  $('moveFingerprint').textContent='本次签发的证书短指纹为 '+fingerprint+'。请在 Windows 上逐组核对后再兑换。';
   const url=URL.createObjectURL(blob);
   const a=document.createElement('a');a.href=url;a.download='liteplay-binding.lpmove';document.body.appendChild(a);a.click();a.remove();
   setTimeout(()=>URL.revokeObjectURL(url),5000);

@@ -71,12 +71,17 @@ List<String> parseMultiSelect(List<String> segments) {
   return [for (final name in segments.skip(1)) '$dir\\$name'];
 }
 
-/// 打开多选文件对话框。取消返回空列表。
-List<String> pickVideoFiles({String title = '选择要搬移的视频'}) {
+String fileFilter({required bool binding}) => binding
+    ? '搬移绑定文件\u0000*.lpmove\u0000\u0000'
+    : '视频文件\u0000${videoExtensions.map((e) => '*.$e').join(';')}\u0000所有文件\u0000*.*\u0000\u0000';
+
+List<String> pickVideoFiles() => _pickFiles(binding: false);
+List<String> pickBindingFile() => _pickFiles(binding: true);
+
+List<String> _pickFiles({required bool binding}) {
+  final title = binding ? '选择绑定文件（.lpmove）' : '选择要搬移的视频';
   final ofn = calloc<OpenFileNameW>();
-  final filter =
-      '视频文件\u0000${videoExtensions.map((e) => '*.$e').join(';')}\u0000所有文件\u0000*.*\u0000\u0000'
-          .toNativeUtf16();
+  final filter = fileFilter(binding: binding).toNativeUtf16();
   const bufChars = 65536;
   final buf = calloc<Uint16>(bufChars);
   final titlePtr = title.toNativeUtf16();
@@ -88,7 +93,7 @@ List<String> pickVideoFiles({String title = '选择要搬移的视频'}) {
       ..lpstrFile = buf.cast<Utf16>()
       ..nMaxFile = bufChars
       ..lpstrTitle = titlePtr
-      ..flags = _ofnAllowMultiSelect | _ofnExplorer | _ofnFileMustExist | _ofnPathMustExist | _ofnNoChangeDir;
+      ..flags = (binding ? 0 : _ofnAllowMultiSelect) | _ofnExplorer | _ofnFileMustExist | _ofnPathMustExist | _ofnNoChangeDir;
     if (_getOpenFileNameW(ofn) == 0) return const [];
     // 读取双空结尾的 UTF-16 段。
     final segments = <String>[];

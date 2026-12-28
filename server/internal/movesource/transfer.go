@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"liteplay/server/internal/moveproto"
@@ -96,60 +97,62 @@ func (e *Engine) prepare(paths []string, dirID, mode string) (*Task, error) {
 	if mode == "move" && !caps.CanMove {
 		return nil, &Error{Code: moveproto.Denied, Message: "目标保护不可用，当前仅支持复制"}
 	}
-	task := &Task{BatchID: randomRequestID(), DirID: dirID, Mode: mode, Created: e.now().UnixMilli()}
-	seen := map[string]bool{}
-	m := moveproto.Manifest{Protocol: moveproto.Version, BatchID: task.BatchID, DirID: dirID, Files: []moveproto.ManifestFile{}}
-	for i, p := range paths {
-		li, err := os.Lstat(p)
-		if err != nil || !li.Mode().IsRegular() {
-			return nil, fmt.Errorf("第 %d 个文件不是常规文件", i+1)
-		}
-		name := filepath.Base(p)
-		if !moveproto.ValidName(name) || !moveproto.IsVideoName(name) {
-			return nil, fmt.Errorf("第 %d 个文件名或类型不支持", i+1)
-		}
-		if li.Size() <= 0 {
-			return nil, fmt.Errorf("第 %d 个文件为零字节", i+1)
-		}
-		key := moveproto.FoldName(name)
-		if seen[key] {
-			return nil, errors.New("批内存在重名文件")
-		}
-		seen[key] = true
-		var sum string
-		var modTime int64
-		var identity string
-		if mode == "move" {
-			// 搬移冻结需要对象级身份快照（卷/对象 ID/父目录/链接/数据流）。
-			id, s, err := snapshotAndHash(context.Background(), p)
-			if err != nil {
-				return nil, fmt.Errorf("第 %d 个文件无法冻结搬移身份：%w", i+1, err)
+	return asSource(e, func() (*Task, error) {
+		task := &Task{BatchID: randomRequestID(), DirID: dirID, Mode: mode, Created: e.now().UnixMilli()}
+		seen := map[string]bool{}
+		m := moveproto.Manifest{Protocol: moveproto.Version, BatchID: task.BatchID, DirID: dirID, Files: []moveproto.ManifestFile{}}
+		for i, p := range paths {
+			li, err := os.Lstat(p)
+			if err != nil || !li.Mode().IsRegular() {
+				return nil, fmt.Errorf("第 %d 个文件不是常规文件", i+1)
 			}
-			sum, modTime, identity = s, id.ModTime, id.String()
-		} else {
-			var err error
-			sum, modTime, err = hashSource(p, li)
-			if err != nil {
-				return nil, err
+			name := filepath.Base(p)
+			if !moveproto.ValidName(name) || !moveproto.IsVideoName(name) {
+				return nil, fmt.Errorf("第 %d 个文件名或类型不支持", i+1)
 			}
+			if li.Size() <= 0 {
+				return nil, fmt.Errorf("第 %d 个文件为零字节", i+1)
+			}
+			key := moveproto.FoldName(name)
+			if seen[key] {
+				return nil, errors.New("批内存在重名文件")
+			}
+			seen[key] = true
+			var sum string
+			var modTime int64
+			var identity string
+			if mode == "move" {
+				// 搬移冻结需要对象级身份快照（卷/对象 ID/父目录/链接/数据流）。
+				id, s, err := snapshotAndHash(context.Background(), p)
+				if err != nil {
+					return nil, fmt.Errorf("第 %d 个文件无法冻结搬移身份：%w", i+1, err)
+				}
+				sum, modTime, identity = s, id.ModTime, id.String()
+			} else {
+				var err error
+				sum, modTime, err = hashSource(p, li)
+				if err != nil {
+					return nil, err
+				}
+			}
+			fileID := randomRequestID()
+			task.Files = append(task.Files, SourceFile{Path: p, Name: name, FileID: fileID, Size: li.Size(), SHA256: sum, ModTime: modTime, Identity: identity})
+			m.Files = append(m.Files, moveproto.ManifestFile{FileID: fileID, Name: name, Size: li.Size(), SHA256: sum, Order: i})
 		}
-		fileID := randomRequestID()
-		task.Files = append(task.Files, SourceFile{Path: p, Name: name, FileID: fileID, Size: li.Size(), SHA256: sum, ModTime: modTime, Identity: identity})
-		m.Files = append(m.Files, moveproto.ManifestFile{FileID: fileID, Name: name, Size: li.Size(), SHA256: sum, Order: i})
-	}
-	// VolumeID 由能力响应填充。
-	m.VolumeID = caps.VolumeID
-	raw, err := m.CanonicalBytes()
-	if err != nil {
-		return nil, err
-	}
-	digest, err := m.Digest()
-	if err != nil {
-		return nil, err
-	}
-	task.Manifest = raw
-	task.Digest = digest
-	return task, nil
+		// VolumeID 由能力响应填充。
+		m.VolumeID = caps.VolumeID
+		raw, err := m.CanonicalBytes()
+		if err != nil {
+			return nil, err
+		}
+		digest, err := m.Digest()
+		if err != nil {
+			return nil, err
+		}
+		task.Manifest = raw
+		task.Digest = digest
+		return task, nil
+	})
 }
 
 // hashSource 流式哈希并核对哈希前后身份，捕捉仍在增长或被替换的文件。
@@ -191,12 +194,15 @@ func (e *Engine) SaveTask(t *Task) error {
 
 // LoadTask 读取已保存任务。
 func (e *Engine) LoadTask(batchID string) (*Task, error) {
+	if batchID == "" || filepath.Base(batchID) != batchID || strings.ContainsAny(batchID, `/\:`) {
+		return nil, errors.New("任务编号无效")
+	}
 	raw, err := os.ReadFile(e.path("task-" + batchID + ".json"))
 	if err != nil {
 		return nil, errors.New("任务不存在")
 	}
 	var t Task
-	if json.Unmarshal(raw, &t) != nil {
+	if json.Unmarshal(raw, &t) != nil || t.BatchID != batchID {
 		return nil, errors.New("任务记录损坏")
 	}
 	return &t, nil
@@ -399,7 +405,7 @@ func (e *Engine) Run(ctx context.Context, t *Task, opts RunOptions) (*moveproto.
 		return nil, &Error{Code: moveproto.Denied, Message: "目标当前不可写"}
 	}
 	mbps := opts.MaxMbps
-	if mbps <= 0 {
+	if mbps <= 0 || (caps.MaxMbps > 0 && mbps > caps.MaxMbps) {
 		mbps = caps.MaxMbps
 	}
 	chunk := opts.ChunkBytes
@@ -515,7 +521,7 @@ func (e *Engine) uploadFile(ctx context.Context, t *Task, f *SourceFile, epoch s
 			return &Error{Code: moveproto.Denied, Message: st.Error}
 		}
 		// 续传前重验源身份：不得换成同路径的新文件续写。
-		li, err := os.Lstat(f.Path)
+		li, err := asSource(e, func() (os.FileInfo, error) { return os.Lstat(f.Path) })
 		if err != nil || !li.Mode().IsRegular() || li.Size() != f.Size || li.ModTime().UnixNano() != f.ModTime {
 			return &Error{Code: moveproto.SourceChanged, Message: moveproto.SourceChanged.SafeMessage()}
 		}
@@ -548,7 +554,7 @@ func (e *Engine) uploadFile(ctx context.Context, t *Task, f *SourceFile, epoch s
 
 // uploadFrom 从指定偏移发送剩余块。只以服务端 durableOffset 推进。
 func (e *Engine) uploadFrom(ctx context.Context, t *Task, f *SourceFile, epoch string, offset int64, chunk, mbps int, opts RunOptions) error {
-	src, err := os.Open(f.Path)
+	src, err := asSource(e, func() (*os.File, error) { return os.Open(f.Path) })
 	if err != nil {
 		return &Error{Code: moveproto.SourceBusy, Message: moveproto.SourceBusy.SafeMessage()}
 	}

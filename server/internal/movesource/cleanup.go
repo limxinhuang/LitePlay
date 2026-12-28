@@ -50,6 +50,9 @@ type CleanupReport struct {
 // 已完成批次幂等返回（D17）；已永久保留或已取消批次拒绝新删除（D15）。
 // 中断后重入会先对账崩溃遗留（D14），只处理尚未完成且复核匹配的文件（D16）。
 func (e *Engine) RunCleanup(ctx context.Context, t *Task, opts RunOptions) (*CleanupReport, error) {
+	return e.runCleanup(ctx, t, opts, false)
+}
+func (e *Engine) runCleanup(ctx context.Context, t *Task, opts RunOptions, retry bool) (*CleanupReport, error) {
 	opts = opts.withDefaults()
 	if t.Mode != "move" {
 		return nil, &Error{Code: moveproto.Denied, Message: "仅复制任务不执行源清理"}
@@ -63,10 +66,16 @@ func (e *Engine) RunCleanup(ctx context.Context, t *Task, opts RunOptions) (*Cle
 	if err == nil {
 		switch b.State {
 		case batchDone:
+			if err := e.resendNotifications(db, t.BatchID); err != nil {
+				return nil, err
+			}
 			return reportFromLedger(db, t.BatchID)
 		case batchKept:
 			return nil, &Error{Code: moveproto.Denied, Message: "本批已选择永久保留，不再清理"}
 		case batchCancelled:
+			if retry {
+				break
+			}
 			return nil, &Error{Code: moveproto.Denied, Message: "清理已取消，如需继续请用 cleanup-retry 显式恢复"}
 		}
 		if b.Digest != t.Digest || b.Mode != t.Mode || b.DirID != t.DirID {
@@ -79,10 +88,11 @@ func (e *Engine) RunCleanup(ctx context.Context, t *Task, opts RunOptions) (*Cle
 	if err := e.resendNotifications(db, t.BatchID); err != nil {
 		return nil, err
 	}
-	// 失败项可重试：重置为待处理，重新走核验与许可（D13/D16）。
-	// 已清理、已保留与未知项不重置。
-	if _, err := db.Exec(`UPDATE cleanup_ledger SET result='',phase='pending',action_id='',permit_challenge='',permit_expires=0,notified=0,updated=?
-		WHERE batch_id=? AND result='failed'`, e.now().UnixMilli(), t.BatchID); err != nil {
+	if err := ensureLedger(db, t, batchPreflight, e.now().UnixMilli()); err != nil {
+		return nil, err
+	}
+	run := randomChallenge()
+	if err := claimRun(ctx, db, t, run, retry); err != nil {
 		return nil, err
 	}
 	// 在线复核：先查原任务（D06），未整批提交不得开始清理（D02/D03）。
@@ -123,6 +133,9 @@ func (e *Engine) RunCleanup(ctx context.Context, t *Task, opts RunOptions) (*Cle
 	for i := range t.Files {
 		f := &t.Files[i]
 		it := itemByFile[f.FileID]
+		if it.Result == moveproto.CleanupUnknown {
+			return nil, errors.New("存在待核实的清理结果")
+		}
 		if it.Result == moveproto.CleanupDeleted || it.Result == moveproto.CleanupKept {
 			continue // 成功项不重复删除；保留项不再触碰（D16/D17）
 		}
@@ -134,37 +147,33 @@ func (e *Engine) RunCleanup(ctx context.Context, t *Task, opts RunOptions) (*Cle
 		// 已是新对象时不能取得句柄，也不能假定已安全删除：标记未知，
 		// 整批停止待用户核实；绝不按同名补删（D16）。
 		if it.Phase == "intent" && it.Result == "" {
-			probe, err := probePath(f.Path, want)
+			probe, err := asSource(e, func() (string, error) { return probePath(f.Path, want) })
 			if err != nil {
 				return nil, err
 			}
 			if probe != "same" {
-				if err := writeLedgerResult(db, t.BatchID, f.FileID, moveproto.CleanupUnknown, false, e.now().UnixMilli()); err != nil {
+				if err := writeLedgerResult(db, t.BatchID, f.FileID, moveproto.CleanupUnknown, e.now().UnixMilli(), run); err != nil {
 					return nil, err
 				}
-				return e.finalizeCleanup(db, t)
+				return e.finalizeCleanup(db, t, run)
 			}
 		}
 		pending = append(pending, f)
-		h, err := openControlled(f.Path)
+		h, err := asSource(e, func() (uintptr, error) { return openControlled(f.Path) })
 		if err != nil {
 			return nil, &Error{Code: moveproto.DeleteDenied, Message: fmt.Sprintf("%s 无法取得受控句柄，整批保留", f.Name)}
 		}
 		handles[f.FileID] = h
-		id, err := identityOfHandle(h, f.Path)
+		id, err := asSource(e, func() (sourceIdentity, error) { return identityOfHandle(h, f.Path) })
 		if err != nil || id.String() != f.Identity {
 			return nil, &Error{Code: moveproto.SourceChanged, Message: fmt.Sprintf("%s 源身份与冻结快照不符，整批保留", f.Name)}
 		}
-		if err := checkNoADS(f.Path); err != nil {
+		if _, err := asSource(e, func() (bool, error) { return true, checkNoADS(f.Path) }); err != nil {
 			return nil, &Error{Code: moveproto.DeleteDenied, Message: fmt.Sprintf("%s 数据流检查失败，整批保留", f.Name)}
 		}
 	}
 	if len(pending) == 0 {
-		return e.finalizeCleanup(db, t)
-	}
-	// 预检完成可靠提交；数据库异常即停止（5.2.5）。
-	if err := ensureLedger(db, t, batchPreflight, e.now().UnixMilli()); err != nil {
-		return nil, fmt.Errorf("清理预检无法提交：%w", err)
+		return e.finalizeCleanup(db, t, run)
 	}
 	// 先锁定并核验本机集合，再请求新鲜整批凭据（5.2.4）。
 	rec, err := e.FreshReceipt(t, caps)
@@ -188,12 +197,12 @@ func (e *Engine) RunCleanup(ctx context.Context, t *Task, opts RunOptions) (*Cle
 		if sum != f.SHA256 {
 			return nil, &Error{Code: moveproto.HashMismatch, Message: fmt.Sprintf("%s 源内容已变化，整批保留", f.Name)}
 		}
-		id, err := identityOfHandle(handles[f.FileID], f.Path)
+		id, err := asSource(e, func() (sourceIdentity, error) { return identityOfHandle(handles[f.FileID], f.Path) })
 		if err != nil || id != want {
 			return nil, &Error{Code: moveproto.SourceChanged, Message: fmt.Sprintf("%s 源身份变化，整批保留", f.Name)}
 		}
 	}
-	if err := setLedgerBatchState(db, t.BatchID, batchCleaning, 0, 0, 0, e.now().UnixMilli()); err != nil {
+	if err := changed(db.Exec(`UPDATE cleanup_batches SET state='cleaning',updated=? WHERE batch_id=? AND state='preflight'`+activeRun, e.now().UnixMilli(), t.BatchID, run)); err != nil {
 		return nil, err
 	}
 	// 逐文件：许可 → 意图提交 → 最后检查 → 删除 → 关闭核实 → 结果提交 → 通知。
@@ -221,9 +230,9 @@ func (e *Engine) RunCleanup(ctx context.Context, t *Task, opts RunOptions) (*Cle
 			return nil, err
 		}
 		// 操作前重新检查局部身份（5.2.6）。崩溃遗留已在屏障处对账。
-		id, err := identityOfHandle(h, f.Path)
+		id, err := asSource(e, func() (sourceIdentity, error) { return identityOfHandle(h, f.Path) })
 		if err != nil || id != want {
-			if err := writeLedgerResult(db, t.BatchID, f.FileID, moveproto.CleanupUnknown, false, e.now().UnixMilli()); err != nil {
+			if err := writeLedgerResult(db, t.BatchID, f.FileID, moveproto.CleanupUnknown, e.now().UnixMilli(), run); err != nil {
 				return nil, err
 			}
 			break
@@ -233,20 +242,20 @@ func (e *Engine) RunCleanup(ctx context.Context, t *Task, opts RunOptions) (*Cle
 		expected := recFiles[f.FileID].FinalIdentity
 		permit, err := e.waitPermit(ctx, t.BatchID, rec.ReceiptID, f.FileID, challenge, expected, opts.PollEvery)
 		if err != nil {
-			if err := writeLedgerResult(db, t.BatchID, f.FileID, moveproto.CleanupFailed, false, e.now().UnixMilli()); err != nil {
+			if err := writeLedgerResult(db, t.BatchID, f.FileID, moveproto.CleanupFailed, e.now().UnixMilli(), run); err != nil {
 				return nil, err
 			}
 			break
 		}
-		if permit.ActionID == "" || permit.Challenge != challenge || permit.TargetIdentity != expected ||
+		if permit.FileID != f.FileID || permit.ActionID == "" || permit.Challenge != challenge || permit.TargetIdentity != expected ||
 			permit.Expires <= e.now().UnixMilli() {
-			if err := writeLedgerResult(db, t.BatchID, f.FileID, moveproto.CleanupFailed, false, e.now().UnixMilli()); err != nil {
+			if err := writeLedgerResult(db, t.BatchID, f.FileID, moveproto.CleanupFailed, e.now().UnixMilli(), run); err != nil {
 				return nil, err
 			}
 			break
 		}
 		// 写删除意图并提交（先于删除系统调用）。
-		if err := writeLedgerIntent(db, t.BatchID, f.FileID, permit.ActionID, challenge, permit.Expires, e.now().UnixMilli()); err != nil {
+		if err := writeLedgerIntent(db, t.BatchID, f.FileID, permit.ActionID, challenge, permit.Expires, e.now().UnixMilli(), run); err != nil {
 			return nil, fmt.Errorf("删除意图无法提交：%w", err)
 		}
 		// 最后检查：取消状态、局部身份、许可有效期。
@@ -257,9 +266,9 @@ func (e *Engine) RunCleanup(ctx context.Context, t *Task, opts RunOptions) (*Cle
 		if lb.State == batchCancelled || lb.State == batchKept || ctx.Err() != nil {
 			break
 		}
-		id, err = identityOfHandle(h, f.Path)
+		id, err = asSource(e, func() (sourceIdentity, error) { return identityOfHandle(h, f.Path) })
 		if err != nil || id != want || permit.Expires <= e.now().UnixMilli() {
-			if err := writeLedgerResult(db, t.BatchID, f.FileID, moveproto.CleanupUnknown, false, e.now().UnixMilli()); err != nil {
+			if err := writeLedgerResult(db, t.BatchID, f.FileID, moveproto.CleanupUnknown, e.now().UnixMilli(), run); err != nil {
 				return nil, err
 			}
 			break
@@ -270,44 +279,60 @@ func (e *Engine) RunCleanup(ctx context.Context, t *Task, opts RunOptions) (*Cle
 				if errors.Is(err, errSimulatedCrash) {
 					return nil, errSimulatedCrash
 				}
-				if err := writeLedgerResult(db, t.BatchID, f.FileID, moveproto.CleanupFailed, false, e.now().UnixMilli()); err != nil {
+				if err := writeLedgerResult(db, t.BatchID, f.FileID, moveproto.CleanupFailed, e.now().UnixMilli(), run); err != nil {
 					return nil, err
 				}
 				break
 			}
 		}
-		if err := deleteByHandle(h); err != nil {
-			if err := writeLedgerResult(db, t.BatchID, f.FileID, moveproto.CleanupFailed, false, e.now().UnixMilli()); err != nil {
-				return nil, err
+		// 已提交的意图供崩溃恢复。第二个立即事务只覆盖最后复核、系统调用和结果，
+		// 不跨网络或哈希等待。否决成功返回后，旧执行轮次无法再进入此段。
+		result, err := func() (string, error) {
+			tx, err := db.Begin()
+			if err != nil {
+				return "", err
 			}
-			break // 任何删除失败均停止后续删除（D13）
-		}
-		if faultAfterDelete != nil {
-			if err := faultAfterDelete(f.FileID); err != nil {
-				return nil, errSimulatedCrash
+			defer tx.Rollback()
+			var ok int
+			err = tx.QueryRow(`SELECT 1 FROM cleanup_ledger WHERE batch_id=? AND file_id=? AND phase='intent'
+ AND action_id=? AND result='' AND batch_id IN (SELECT batch_id FROM cleanup_batches WHERE state='cleaning')`+activeRun, t.BatchID, f.FileID, permit.ActionID, run).Scan(&ok)
+			if err != nil {
+				return "", err
 			}
-		}
-		closeControlled(h)
-		delete(handles, f.FileID)
-		if faultAfterClose != nil {
-			if err := faultAfterClose(f.FileID); err != nil {
-				return nil, errSimulatedCrash
+			id, err := asSource(e, func() (sourceIdentity, error) { return identityOfHandle(h, f.Path) })
+			if err != nil || id != want || permit.Expires <= e.now().UnixMilli() || ctx.Err() != nil {
+				return "", errors.New("清理授权已失效")
 			}
-		}
-		// 核实原对象状态：删除标记＋最后句柄关闭已完成，
-		// 路径无对象或已是新对象均说明原对象已清理；原对象仍在则失败。
-		result := moveproto.CleanupUnknown
-		if probe, err := probePath(f.Path, want); err == nil {
-			switch probe {
-			case "gone", "different":
-				result = moveproto.CleanupDeleted
-			case "same":
-				result = moveproto.CleanupFailed
+			result := moveproto.CleanupFailed
+			if _, err := asSource(e, func() (bool, error) { return true, deleteByHandle(h) }); err == nil {
+				if faultAfterDelete != nil && faultAfterDelete(f.FileID) != nil {
+					return "", errSimulatedCrash
+				}
+				closeControlled(h)
+				delete(handles, f.FileID)
+				if faultAfterClose != nil && faultAfterClose(f.FileID) != nil {
+					return "", errSimulatedCrash
+				}
+				result = moveproto.CleanupUnknown
+				if probe, err := asSource(e, func() (string, error) { return probePath(f.Path, want) }); err == nil {
+					switch probe {
+					case "gone", "different":
+						result = moveproto.CleanupDeleted
+					case "same":
+						result = moveproto.CleanupFailed
+					}
+				}
 			}
+			if err := writeLedgerResult(tx, t.BatchID, f.FileID, result, e.now().UnixMilli(), run); err != nil {
+				return "", err
+			}
+			return result, tx.Commit()
+		}()
+		if err != nil {
+			return nil, err
 		}
-		// 写本地结果并提交（Windows 账本是源清理事实依据）。
-		if err := writeLedgerResult(db, t.BatchID, f.FileID, result, false, e.now().UnixMilli()); err != nil {
-			return nil, fmt.Errorf("清理结果无法提交：%w", err)
+		if result == moveproto.CleanupFailed {
+			break
 		}
 		// 通知 Pi 对账；通知丢失时结果已在本地，重入重发即可。
 		if _, err := e.CleanupResult(t.BatchID, f.FileID, permit.ActionID, result); err != nil {
@@ -320,7 +345,7 @@ func (e *Engine) RunCleanup(ctx context.Context, t *Task, opts RunOptions) (*Cle
 			break
 		}
 	}
-	return e.finalizeCleanup(db, t)
+	return e.finalizeCleanup(db, t, run)
 }
 
 // waitPermit 轮询单文件在线许可。核验由接收端后台完整重核验，
@@ -356,7 +381,7 @@ func (e *Engine) resendNotifications(db *sql.DB, batchID string) error {
 		return err
 	}
 	for _, it := range items {
-		if it.Result != "" && !it.Notified && it.ActionID != "" {
+		if it.Result != "" && it.Result != moveproto.CleanupKept && !it.Notified && it.ActionID != "" {
 			if _, err := e.CleanupResult(batchID, it.FileID, it.ActionID, it.Result); err != nil {
 				return err
 			}
@@ -382,39 +407,19 @@ func loadLedgerItem(db *sql.DB, batchID, fileID string) (ledgerItem, error) {
 }
 
 // finalizeCleanup 统计三个计数并落盘批次状态。
-func (e *Engine) finalizeCleanup(db *sql.DB, t *Task) (*CleanupReport, error) {
-	items, err := loadLedgerItems(db, t.BatchID)
+func (e *Engine) finalizeCleanup(db *sql.DB, t *Task, run string) (*CleanupReport, error) {
+	tx, err := db.Begin()
 	if err != nil {
 		return nil, err
 	}
-	var deleted, retained, unknown, pending int
-	for _, it := range items {
-		switch it.Result {
-		case moveproto.CleanupDeleted:
-			deleted++
-		case moveproto.CleanupFailed, moveproto.CleanupKept:
-			retained++
-		case moveproto.CleanupUnknown:
-			unknown++
-		default:
-			pending++
-		}
-	}
-	retained += pending // 待处理项同样是保留状态
-	b, err := loadLedgerBatch(db, t.BatchID)
-	if err != nil {
+	defer tx.Rollback()
+	if err = changed(tx.Exec("DELETE FROM cleanup_runs WHERE batch_id=? AND run_id=?", t.BatchID, run)); err != nil {
 		return nil, err
 	}
-	state := batchPartial
-	switch {
-	case b.State == batchCancelled:
-		state = batchCancelled
-	case deleted == len(t.Files):
-		state = batchDone
-	case unknown > 0:
-		state = batchUnknown
+	if err = summarize(tx, t.BatchID, "", e.now().UnixMilli()); err != nil {
+		return nil, err
 	}
-	if err := setLedgerBatchState(db, t.BatchID, state, deleted, retained, unknown, e.now().UnixMilli()); err != nil {
+	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
 	return reportFromLedger(db, t.BatchID)
@@ -465,86 +470,69 @@ func (e *Engine) CleanupStatus(batchID string) (*CleanupReport, error) {
 // RetryCleanup 显式恢复：允许从部分清理、未知或已取消状态继续。
 // 已永久保留与已完成批次不可重试。
 func (e *Engine) RetryCleanup(ctx context.Context, t *Task, opts RunOptions) (*CleanupReport, error) {
-	db, err := e.openLedger()
-	if err != nil {
-		return nil, err
-	}
-	b, err := loadLedgerBatch(db, t.BatchID)
-	if err != nil {
-		db.Close()
-		return nil, err
-	}
-	if b.State == batchCancelled {
-		err = setLedgerBatchState(db, t.BatchID, batchPartial, b.Deleted, b.Retained, b.Unknown, e.now().UnixMilli())
-	}
-	db.Close()
-	if err != nil {
-		return nil, err
-	}
-	return e.RunCleanup(ctx, t, opts)
+	return e.runCleanup(ctx, t, opts, true)
 }
 
-// CancelCleanup 用户取消清理：不再启动新的删除，保留待处理对象（D15）。
-// 清理尚未启动时也允许取消（登记取消意图，跨重启保留）。
 func (e *Engine) CancelCleanup(batchID string) error {
-	db, err := e.openLedger()
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	b, err := loadLedgerBatch(db, batchID)
-	if errors.Is(err, os.ErrNotExist) {
-		t, terr := e.LoadTask(batchID)
-		if terr != nil {
-			return terr
-		}
-		if t.Mode != "move" {
-			return &Error{Code: moveproto.Denied, Message: "仅复制任务无清理可取消"}
-		}
-		return ensureLedger(db, t, batchCancelled, e.now().UnixMilli())
-	}
-	if err != nil {
-		return err
-	}
-	if b.State == batchDone || b.State == batchKept {
-		return &Error{Code: moveproto.Denied, Message: "批次已终结，无需取消"}
-	}
-	return setLedgerBatchState(db, batchID, batchCancelled, b.Deleted, b.Retained, b.Unknown, e.now().UnixMilli())
+	_, err := e.vetoCleanup(batchID, batchCancelled)
+	return err
+}
+func (e *Engine) KeepCleanup(batchID string) (*CleanupReport, error) {
+	return e.vetoCleanup(batchID, batchKept)
 }
 
-// KeepCleanup 用户选择永久保留剩余源文件：待处理与失败项标记保留，
-// 不再启动任何删除。已清理项不受影响。
-func (e *Engine) KeepCleanup(batchID string) (*CleanupReport, error) {
+func (e *Engine) vetoCleanup(batchID, state string) (*CleanupReport, error) {
 	db, err := e.openLedger()
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
-	b, err := loadLedgerBatch(db, batchID)
+	if _, err := loadLedgerBatch(db, batchID); errors.Is(err, os.ErrNotExist) {
+		t, err := e.LoadTask(batchID)
+		if err != nil {
+			return nil, err
+		}
+		if t.Mode != "move" || t.BatchID != batchID {
+			return nil, errors.New("清理任务不匹配")
+		}
+		if err := ensureLedger(db, t, state, e.now().UnixMilli()); err != nil {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, err
+	}
+	tx, err := db.Begin()
 	if err != nil {
 		return nil, err
 	}
-	if b.State == batchDone {
+	defer tx.Rollback()
+	var prev string
+	if err = tx.QueryRow("SELECT state FROM cleanup_batches WHERE batch_id=?", batchID).Scan(&prev); err != nil {
+		return nil, err
+	}
+	if prev == batchDone || prev == batchKept {
+		tx.Rollback()
+		if state == batchCancelled {
+			return nil, errors.New("批次已终结")
+		}
 		return reportFromLedger(db, batchID)
 	}
-	now := e.now().UnixMilli()
-	if _, err := db.Exec(`UPDATE cleanup_ledger SET result='kept',phase='done',updated=? WHERE batch_id=? AND result=''`,
-		now, batchID); err != nil {
+	if _, err = tx.Exec("DELETE FROM cleanup_runs WHERE batch_id=?", batchID); err != nil {
 		return nil, err
 	}
-	var deleted, retained, unknown int
-	if err := db.QueryRow(`SELECT
-		SUM(CASE WHEN result='deleted' THEN 1 ELSE 0 END),
-		SUM(CASE WHEN result IN ('failed','kept') THEN 1 ELSE 0 END),
-		SUM(CASE WHEN result='unknown' THEN 1 ELSE 0 END)
-		FROM cleanup_ledger WHERE batch_id=?`, batchID).Scan(&deleted, &retained, &unknown); err != nil {
+	// 崩溃后可能只剩删除意图，没有结果时不能报告保留成功。
+	if _, err = tx.Exec(`UPDATE cleanup_ledger SET result='unknown',phase='done' WHERE batch_id=? AND result='' AND phase='intent'`, batchID); err != nil {
 		return nil, err
 	}
-	state := batchKept
-	if unknown > 0 {
-		state = batchUnknown
+	if state == batchKept {
+		if _, err = tx.Exec(`UPDATE cleanup_ledger SET result='kept',phase='done' WHERE batch_id=? AND result IN ('','failed')`, batchID); err != nil {
+			return nil, err
+		}
 	}
-	if err := setLedgerBatchState(db, batchID, state, deleted, retained, unknown, now); err != nil {
+	if err = summarize(tx, batchID, state, e.now().UnixMilli()); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
 	return reportFromLedger(db, batchID)
@@ -573,8 +561,25 @@ func (e *Engine) ConfirmCleanup(batchID, fileID, result string) (*CleanupReport,
 		return nil, &Error{Code: moveproto.Denied, Message: "仅未知项需要用户确认"}
 	}
 	now := e.now().UnixMilli()
-	if _, err := db.Exec(`UPDATE cleanup_ledger SET result=?,updated=? WHERE batch_id=? AND file_id=? AND result='unknown'`,
-		result, now, batchID, fileID); err != nil {
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err = changed(tx.Exec(`UPDATE cleanup_ledger SET result=?,updated=? WHERE batch_id=? AND file_id=? AND result='unknown'`, result, now, batchID, fileID)); err != nil {
+		return nil, err
+	}
+	var state string
+	if err = tx.QueryRow("SELECT state FROM cleanup_batches WHERE batch_id=?", batchID).Scan(&state); err != nil {
+		return nil, err
+	}
+	if state != batchKept && state != batchCancelled {
+		state = ""
+	}
+	if err = summarize(tx, batchID, state, now); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
 	// 确认 deleted 时向 Pi 补报对账（动作编号沿用原许可）。
@@ -582,31 +587,6 @@ func (e *Engine) ConfirmCleanup(batchID, fileID, result string) (*CleanupReport,
 		if _, err := e.CleanupResult(batchID, fileID, it.ActionID, moveproto.CleanupDeleted); err == nil {
 			_ = markLedgerNotified(db, batchID, fileID, now)
 		}
-	}
-	var deleted, retained, unknown int
-	if err := db.QueryRow(`SELECT
-		SUM(CASE WHEN result='deleted' THEN 1 ELSE 0 END),
-		SUM(CASE WHEN result IN ('failed','kept') THEN 1 ELSE 0 END),
-		SUM(CASE WHEN result='unknown' THEN 1 ELSE 0 END)
-		FROM cleanup_ledger WHERE batch_id=?`, batchID).Scan(&deleted, &retained, &unknown); err != nil {
-		return nil, err
-	}
-	b, err := loadLedgerBatch(db, batchID)
-	if err != nil {
-		return nil, err
-	}
-	total := deleted + retained + unknown
-	state := batchPartial
-	switch {
-	case deleted == total:
-		state = batchDone
-	case unknown > 0:
-		state = batchUnknown
-	case b.State == batchKept:
-		state = batchKept
-	}
-	if err := setLedgerBatchState(db, batchID, state, deleted, retained, unknown, now); err != nil {
-		return nil, err
 	}
 	return reportFromLedger(db, batchID)
 }

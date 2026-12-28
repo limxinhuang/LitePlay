@@ -12,6 +12,8 @@ import (
 )
 
 type server struct {
+	streams    atomic.Int64
+	lastPlay   atomic.Int64
 	volume     volumeGuard
 	compat     compatibility
 	db         *sql.DB

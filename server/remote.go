@@ -50,6 +50,9 @@ func putPrivate(name string, obj any) error {
 	}
 	defer os.Remove(f.Name())
 	err = json.NewEncoder(f).Encode(obj)
+	if err == nil {
+		err = f.Sync()
+	}
 	if e := f.Close(); err == nil {
 		err = e
 	}

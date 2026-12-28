@@ -54,14 +54,15 @@ func (s *Sink) CleanupCheck(deviceID, batchID, receiptID, fileID, challenge, exp
 	if b.Mode != "move" || b.State != moveproto.StateCommitted || b.Cancel != 0 {
 		return res, ErrState
 	}
-	if _, err := s.resolveDir(b.DirID); err != nil {
+	if _, err := s.deviceDir(b.DeviceID, b.DirID); err != nil {
 		return res, err
 	}
 	r, err := s.loadReceiptLocked(receiptID, batchID)
 	if err != nil {
 		return res, err
 	}
-	if r.Digest != b.Digest || r.CommitVersion != b.Revision || r.DirID != b.DirID ||
+	manifest, err := moveproto.ParseManifest(b.Manifest)
+	if err != nil || r.Digest != b.Digest || r.CommitVersion != b.Revision || r.DirID != manifest.DirID ||
 		r.VolumeID != s.volumeID || r.Epoch != s.epoch || r.Generation != s.generation() {
 		return res, ErrState
 	}
@@ -262,7 +263,7 @@ func (s *Sink) runCleanupVerify(opID, batchID string, p cleanupJobParams) {
 		fail("回执失效")
 		return
 	}
-	if _, err := s.resolveDir(b2.DirID); err != nil {
+	if _, err := s.deviceDir(b2.DeviceID, b2.DirID); err != nil {
 		s.mu.Unlock()
 		fail("目录身份变化")
 		return

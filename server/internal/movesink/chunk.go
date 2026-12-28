@@ -144,8 +144,8 @@ func (s *Sink) Chunk(deviceID string, h ChunkHeader, body io.Reader) (ChunkResul
 
 	// 读满本块（限制长度，拒绝超长正文）。
 	buf := make([]byte, h.Length)
-	if _, err := io.ReadFull(body, buf); err != nil {
-		s.settleQuota(month, h.Length, 0)
+	if n, err := io.ReadFull(body, buf); err != nil {
+		s.settleQuota(month, h.Length, int64(n))
 		return res, ErrInvalid
 	}
 	var extra [1]byte
@@ -169,6 +169,10 @@ func (s *Sink) Chunk(deviceID string, h ChunkHeader, body io.Reader) (ChunkResul
 	// 检查点：块索引 + 持久化边界 + 额度核销同事务提交。
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.checkDevice(deviceID); err != nil {
+		s.settleQuotaLocked(month, h.Length, h.Length)
+		return res, err
+	}
 	b2, err := s.loadBatch(h.BatchID)
 	if err != nil {
 		return res, err

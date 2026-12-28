@@ -160,7 +160,7 @@ func (s *Sink) Preflight(deviceID, dirID string, files []moveproto.ManifestFile,
 	if !s.writable {
 		return p, ErrStaging
 	}
-	path, err := s.resolveDir(dirID)
+	path, err := s.deviceDir(deviceID, dirID)
 	if err != nil {
 		return p, err
 	}
@@ -257,7 +257,7 @@ func (s *Sink) CreateBatch(deviceID, dirID string, raw []byte, digest, preflight
 	if m.VolumeID != s.volumeID || m.DirID != dirID {
 		return st, ErrManifest
 	}
-	path, err := s.resolveDir(dirID)
+	path, err := s.deviceDir(deviceID, dirID)
 	if err != nil {
 		return st, err
 	}
@@ -364,7 +364,7 @@ func (s *Sink) makeStaging(batchID string, files []moveproto.ManifestFile) error
 	}
 	for _, f := range files {
 		rel := filepath.FromSlash(stagingRel(batchID, f.FileID))
-		file, err := s.root.OpenFile(rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		file, err := s.root.OpenFile(rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0640)
 		if err != nil {
 			if os.IsExist(err) {
 				continue // 恢复路径：已存在则核验归属
@@ -596,14 +596,19 @@ func (s *Sink) Receipt(deviceID, batchID, digest, challenge string) (moveproto.R
 		return r, ErrState
 	}
 	// 出具前再次确认卷与目录身份未变。
-	if _, err := s.resolveDir(b.DirID); err != nil {
+	if _, err := s.deviceDir(b.DeviceID, b.DirID); err != nil {
 		return r, err
+	}
+	// 回执绑定用户最初确认的清单目录。当前挂载引用仅在服务端重新核验后使用。
+	manifest, err := moveproto.ParseManifest(b.Manifest)
+	if err != nil {
+		return r, ErrManifest
 	}
 	now := s.now()
 	r = moveproto.Receipt{
 		Protocol: moveproto.Version, ReceiptID: randomID(), Challenge: challenge,
 		Instance: s.meta("instance"), Generation: s.generation(), BatchID: batchID, Digest: digest,
-		VolumeID: s.volumeID, Epoch: s.epoch, DirID: b.DirID, CommitVersion: b.Revision,
+		VolumeID: s.volumeID, Epoch: s.epoch, DirID: manifest.DirID, CommitVersion: b.Revision,
 		Protection: "copy", Expires: now.Add(10 * time.Minute).UnixMilli(), Files: []moveproto.ReceiptFile{},
 	}
 	rows, err := s.db.Query(`SELECT file_id,name,size,sha256,final_identity,state FROM move_files WHERE batch_id=? ORDER BY ord`, batchID)
@@ -814,8 +819,8 @@ func (s *Sink) recoverBatches() error {
 	if _, err := s.db.Exec(`UPDATE move_ops SET state='failed', error='进程重启' WHERE state='running'`); err != nil {
 		return err
 	}
-	rows, err := s.db.Query(`SELECT `+batchCols+` FROM move_batches WHERE state IN (?,?,?,?,?)`,
-		moveproto.StateQueued, moveproto.StateTransferring, moveproto.StatePaused, moveproto.StateVerifying, moveproto.StatePublishing)
+	rows, err := s.db.Query(`SELECT `+batchCols+` FROM move_batches WHERE state IN (?,?,?,?,?,?)`,
+		moveproto.StateQueued, moveproto.StateTransferring, moveproto.StatePaused, moveproto.StateVerifying, moveproto.StatePublishing, moveproto.StateCommitted)
 	if err != nil {
 		return err
 	}
@@ -863,6 +868,7 @@ func (s *Sink) recoverOne(b batchRow) {
 	defer tx.Rollback()
 	newDir, err := s.issueDirTx(tx, b.DirPath)
 	if err != nil {
+		tx.Rollback()
 		fail("目录引用签发失败")
 		return
 	}
@@ -870,6 +876,9 @@ func (s *Sink) recoverOne(b batchRow) {
 		return
 	}
 	if err := tx.Commit(); err != nil {
+		return
+	}
+	if b.State == moveproto.StateCommitted {
 		return
 	}
 	// 逐文件对账。
@@ -982,6 +991,9 @@ func (s *Sink) hashRel(rel string) (string, error) {
 	h := sha256.New()
 	buf := make([]byte, 1<<20)
 	for {
+		if err := s.jobCtx.Err(); err != nil {
+			return "", err
+		}
 		n, err := f.Read(buf)
 		if n > 0 {
 			h.Write(buf[:n])

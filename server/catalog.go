@@ -15,7 +15,7 @@ import (
 // 配置的 -media 是权限上界。库 ID 和索引路径保持不变，切回目录后可复用进度。
 func validDirectory(dir string) bool {
 	local, err := filepath.Localize(filepath.ToSlash(dir))
-	return err == nil && local == dir && filepath.IsLocal(dir)
+	return err == nil && local == dir && filepath.IsLocal(dir) && !privateMovePath(dir)
 }
 
 func (s *server) sharedAvailable(root *os.Root) (bool, []string) {
@@ -226,7 +226,7 @@ func (s *server) countVideos(ctx context.Context, scope *libraryScope) scanResul
 					return result
 				}
 				p := filepath.Join(next.path, entry.Name())
-				if scope.whole && next.path == "." && systemFolder(entry.Name()) {
+				if privateMovePath(entry.Name()) || scope.whole && next.path == "." && systemFolder(entry.Name()) {
 					continue
 				}
 				if entry.Type()&os.ModeSymlink != 0 {

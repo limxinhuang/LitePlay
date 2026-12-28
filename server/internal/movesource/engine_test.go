@@ -364,3 +364,39 @@ func TestForget(t *testing.T) {
 		t.Fatal("清除后仍可读取绑定")
 	}
 }
+
+func TestReusePinnedClient(t *testing.T) {
+	e, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bind := func() *http.Client {
+		raw, _ := makeBinding(t, testCert(t), time.Now())
+		if _, err := e.ImportBinding(raw); err != nil {
+			t.Fatal(err)
+		}
+		c, _, err := e.client()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	first := bind()
+	if again, _, err := e.ForSource(nil).client(); err != nil || again != first {
+		t.Fatal("未复用中转连接池", err)
+	}
+	if first == bind() {
+		t.Fatal("换证后仍复用旧连接池")
+	}
+	if err := writePrivate(e.path("token.bin"), []byte("fixture")); err != nil {
+		t.Fatal(err)
+	}
+	e.Protect = func([]byte) ([]byte, error) { return nil, errors.New("fixture") }
+	raw, _ := makeBinding(t, testCert(t), time.Now())
+	if _, err := e.ImportBinding(raw); err == nil {
+		t.Fatal("应拒绝导入")
+	}
+	if b, err := os.ReadFile(e.path("token.bin")); err != nil || string(b) != "fixture" {
+		t.Fatal("保护新凭据失败后原凭据丢失")
+	}
+}

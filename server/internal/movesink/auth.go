@@ -38,7 +38,7 @@ func (s *Sink) CreateEnrollment(alias, scope string, ttl time.Duration) (Enrollm
 	if scope == "" {
 		scope = s.scopePath
 	}
-	if !withinScope(s.scopePath, scope) {
+	if !allowedScope(scope) || !withinScope(s.scopePath, scope) {
 		return e, nil, ErrDenied
 	}
 	secret := make([]byte, 32)
@@ -119,6 +119,9 @@ func (s *Sink) Enroll(enrollmentID string, secret []byte, deviceID, alias string
 	if s.now().UnixMilli() >= expires {
 		return d, Expired
 	}
+	if !allowedScope(scope) || !withinScope(s.scopePath, scope) {
+		return d, ErrDenied
+	}
 	if consumed != 0 {
 		if consumedDevice != deviceID {
 			return d, Conflict
@@ -185,6 +188,9 @@ func (s *Sink) generation() int64 {
 
 // checkDevice 是助手侧的独立复核：设备存在、未撤销、代次一致。
 func (s *Sink) checkDevice(deviceID string) error {
+	if s.mountProbe != nil && !s.mountProbe() {
+		return ErrVolumeChanged
+	}
 	if !validID(deviceID) {
 		return ErrDenied
 	}
@@ -297,4 +303,29 @@ func validID(id string) bool {
 	}
 	_, err := hex.DecodeString(id)
 	return err == nil
+}
+
+func (s *Sink) deviceScope(deviceID string) (string, error) {
+	var scope string
+	if err := s.db.QueryRow("SELECT scope FROM move_devices WHERE id=?", deviceID).Scan(&scope); err != nil {
+		return "", err
+	}
+	if !allowedScope(scope) || !withinScope(s.scopePath, scope) {
+		return "", ErrDenied
+	}
+	return scope, nil
+}
+func (s *Sink) deviceDir(deviceID, dirID string) (string, error) {
+	scope, err := s.deviceScope(deviceID)
+	if err != nil {
+		return "", err
+	}
+	path, err := s.resolveDir(dirID)
+	if err != nil {
+		return "", err
+	}
+	if !withinScope(scope, path) {
+		return "", ErrDenied
+	}
+	return path, nil
 }

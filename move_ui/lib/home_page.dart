@@ -225,7 +225,7 @@ class _BindingPanelState extends State<_BindingPanel> {
                 FilledButton.tonal(
                   key: const Key('pick-binding'),
                   onPressed: () {
-                    final paths = pickVideoFiles(title: '选择绑定文件（.lpmove）');
+                    final paths = pickBindingFile();
                     if (paths.isNotEmpty) setState(() => _bindingPath = paths.first);
                   },
                   child: const Text('选择文件'),
@@ -239,7 +239,7 @@ class _BindingPanelState extends State<_BindingPanel> {
               ),
             ] else ...[
               Text('范围别名：${b.alias}', style: const TextStyle(color: textInk)),
-              Text('短指纹：${shortId(b.fingerprint)}', style: const TextStyle(color: muted)),
+              Text('短指纹：${b.fingerprint}', style: const TextStyle(color: muted)),
               Text('端点：${b.relayHost}', style: const TextStyle(color: muted)),
               const SizedBox(height: 8),
               const Text('请对照管理中心显示的指纹，确认一致后兑换。', style: TextStyle(color: muted, fontSize: 13)),
@@ -629,31 +629,45 @@ class _TaskTile extends StatelessWidget {
   Future<void> _showCleanup(BuildContext context) async {
     final rep = await state.cleanupStatus(task.batchId);
     if (rep == null || !context.mounted) return;
+    final terminal=rep.state=='done'||rep.state=='kept';
+    final running=rep.state=='preflight'||rep.state=='cleaning';
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
         key: const Key('cleanup-dialog'),
         title: Text('清理 ${shortId(rep.batchId)}'),
+        scrollable: true,
         content: SizedBox(
           width: 420,
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('硬盘收到了 ${rep.deleted + rep.retained + rep.unknown} 份中的已发布文件；'
-                'Windows 清理了 ${rep.deleted} 份。'),
+            Text('本批共 ${rep.items.length} 份文件。清理只影响已确认的 Windows 原件。'),
             Text('已清理 ${rep.deleted} · 保留 ${rep.retained} · 未知 ${rep.unknown}',
                 key: const Key('cleanup-summary')),
             const SizedBox(height: 8),
             for (final it in rep.items)
               Text('${it.name}：${it.result}${it.detail.isEmpty ? '' : '（${it.detail}）'}',
                   style: const TextStyle(fontSize: 13)),
-            if (rep.state != 'done') ...[
+            if (rep.state=='kept') const Text('已选择永久保留，不会再自动清理。'),
+            if (rep.unknown>0) const Text('存在结果不明的文件。请核对两端原件后再用 cleanup-confirm 对账。'),
+            if (running) const Text('正在核验或清理。停止后将保留未处理的原件。'),
+            if (!terminal && !running && rep.unknown==0) ...[
               const SizedBox(height: 8),
-              const Text('硬盘已收齐，无需重新上传。可重新核验后重试清理，或永久保留剩余源文件。',
+              const Text('重试将重新核验，满足条件后删除剩余 Windows 原件。也可选择永久保留。',
                   style: TextStyle(fontSize: 13)),
             ],
           ]),
         ),
         actions: [
-          if (rep.state != 'done')
+          if (running)
+            TextButton(
+              key: const Key('cleanup-stop'),
+              onPressed: () async {
+                await state.cleanupCancel(rep.batchId);
+                if (context.mounted) Navigator.pop(context);
+              },
+              child: const Text('停止清理'),
+            ),
+          if (!terminal)
             TextButton(
               key: const Key('cleanup-keep'),
               onPressed: () async {
@@ -662,7 +676,7 @@ class _TaskTile extends StatelessWidget {
               },
               child: const Text('永久保留'),
             ),
-          if (rep.state != 'done')
+          if (!terminal && !running && rep.unknown==0)
             FilledButton.tonal(
               key: const Key('cleanup-retry'),
               onPressed: () async {

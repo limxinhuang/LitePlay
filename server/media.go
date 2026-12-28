@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"errors"
+	"liteplay/server/internal/movesink"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,15 @@ var formats = map[string]string{
 	".webm": "video/webm", ".avi": "video/x-msvideo", ".mov": "video/quicktime",
 	".ts": "video/mp2t", ".m2ts": "video/mp2t", ".mpg": "video/mpeg", ".mpeg": "video/mpeg",
 	".wmv": "video/x-ms-wmv", ".flv": "video/x-flv",
+}
+
+func privateMovePath(path string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
+		if strings.EqualFold(part, movesink.StagingName) {
+			return true
+		}
+	}
+	return false
 }
 
 func mediaType(name string) string { return formats[strings.ToLower(filepath.Ext(name))] }
@@ -60,7 +70,7 @@ func natural(a, b string) int {
 
 // 即使记录已存在也从安全根重新打开，拒绝路径中后来加入的链接。
 func openMember(root *os.Root, path string) (*os.File, error) {
-	if !filepath.IsLocal(path) {
+	if !filepath.IsLocal(path) || privateMovePath(path) {
 		return nil, os.ErrInvalid
 	}
 	for p := path; p != "."; p = filepath.Dir(p) {
@@ -137,7 +147,7 @@ func (scope *libraryScope) readFolder(root *os.Root, path string) ([]item, error
 	list := []item{}
 	for _, entry := range entries {
 		name := entry.Name()
-		if scope.whole && path == "." && systemFolder(name) {
+		if privateMovePath(name) || scope.whole && path == "." && systemFolder(name) {
 			continue
 		}
 		rel := filepath.Join(path, name)

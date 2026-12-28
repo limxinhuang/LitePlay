@@ -1,5 +1,5 @@
 # 开发交接
-最新进度见文末 M20 阶段 E 第一部分（E1 宿主服务 + E2 Flutter 管理器 + E3 管理页搬移卡片，测试通过；E4 树莓派助手生命周期与 E5 运维文档/签名升级包未做）。播放最近可运行版本仍为 M19：Android 0.8.3 将 0.8.2 的分段缓存用于家庭加密直连，沿用服务端 1601，待实机验证。见[家庭直连和远程原片缓冲](docs/RELAY.md)。
+最新进度见文末 M20 接手记录。已修复 E3 复核中的清理、配置、计量和退出问题，补齐常驻版接收助手与 2001 测试包。当前仅供隔离测试，未做真实设备的搬移验收。请先阅读[搬移与回退指南](docs/MOVE_OPERATIONS.md)。播放器沿用 M19 Android 0.8.3，生产服务未改动。
 
 M1 至 M4 代码已交付。用户已用上一阶段家庭测试包在 2015 年 MacBook Air（macOS 12.x）和手机上验证样本播放、进度拖动及断点续播。M5 已实现 macOS 客户端工程、Intel Mac 服务端部署示例、外接盘重连和稳定性测试。默认只监听本机。Mac 原生构建、真实挂载、登录启动及整夜运行仍待验收，见 [Mac 指南](docs/MACOS.md)。电视旧版已安装并配对，用户反馈进入媒体库后方向键无响应。Android 0.5.1 已调整电视目录焦点，待电视复测。用户确认手机亮度和进度拖动正常。0.5.2 已将手机右侧纵滑改为直接调节系统媒体音量。用户反馈播放过程中会自动息屏，0.5.3 已启用 Android 播放亮屏，待实机复测。iPad Safari 尚待实测反馈。
 
@@ -641,3 +641,47 @@ HTTP 测试覆盖子目录、未知 ID、越界路径、完整 GET、HEAD、首�
 - E4：agent.py 接收助手生命周期（切盘/卸载/回退/重启前停止接收、安全停点）+ build-appliance.py 构建号 2001 待签产物与 SHA-256 清单（无私钥不冒充签名包）+ test-host.py 扩展。
 - E5：运维/回退文档（Windows 两模式安装/权限/升级/暂停/卸载/日志、Pi 签名升级与回退）+ 全量回归矩阵 + 阶段 E 汇总提交。
 - F 中转迁移需公司授权，不做。
+
+## 2026-12-28 · M20 E3 独立复核（5c0519e，未通过）
+
+复核范围为 0bd9f77 之后的 7 次提交，重点核查源删除、策略持久化、额度和宿主退出。仅用 Windows amd64、PowerShell 7.7.0、Go 1.26.12、CGO_ENABLED=0、临时合成文件与回环假端。未修改产品代码，未连接实际服务器或安装服务。E4/E5 尚未实施。**当前版本禁止用于真实源文件清理。**
+
+### 失败与复现
+
+- D15 阻断。在请求整批回执时，分别调用 KeepCleanup 和 CancelCleanup，等待调用成功才返回回执。两次测试各 2 份合成源均被删除。永久保留用例最终仍报告清理 0、保留 2。见 server/internal/movesource/cleanup.go 的 RunCleanup 无条件写入 batchCleaning，以及 ledger.go 的状态和意图更新未验证受影响行数。须串行化同批否决与删除授权，保证已确认的否决不被旧任务覆盖。写入意图未命中时禁止调用删除。补测回执、哈希、许可、删除前及重启恢复各停点。
+- 接收策略阻断。先保存开启和 4 GB，再保存关闭和 2 GB，两次均返回成功。第二次磁盘仍为开启和 4 GB，版本号落后一版。server/move.go 在赋值 next 前保存了旧设置。须确保落盘、作用域与运行状态一致，并验证重启和写盘失败。
+- E03 计量失败。声明 1000 字节，读取 700 字节后中断，movesink/chunk.go 将用量结算为 0。应按实收结算且不推进持久进度。
+- server 下 `go test -count=1 -p 1 ./...` 仅 movehost 包失败，TestRunnerStop 超时且实例锁未及时释放。单独 `go test -run '^TestRunnerStop$' -count=3 -timeout=45s -v ./internal/movehost` 仍有 1 次失败、2 次通过。不能归因于并行测试负载。检查挂起的管道读和停止唤醒。
+- 前三项使用项目外的 Go overlay，执行 `go test -overlay <映射文件> -v -run '^TestAudit' -count=1 . ./internal/movesource ./internal/movesink`，两轮均复现。复现包 LitePlay-E3-audit-5c0519e.zip 含三个测试文件和说明，未纳入仓库。
+
+### 其他结果与后续
+
+- server 下 `go build -o <临时目录>/liteplay-move.exe ./cmd/liteplay-move` 成功，设置 LITEPLAY_MOVE_BIN 后，move_ui 下 `flutter analyze --no-pub` 和 `flutter test --no-pub --reporter expanded` 通过 16 项，含真实本机管道往返。
+- 静态复核还发现 movehost/host.go 在任务令牌复制失败时仍可按宿主身份执行。应拒绝任务。move.go 未根据 PlaybackPriority 切换探针，movesource/transfer.go 对显式正速率未取管理员上限。须补齐身份失败和策略生效测试。
+- 下一步先修复上述问题并将回归用例纳入测试，再继续 E4/E5。仍待 Windows 双账户与服务退出、真实桌面、树莓派接收助手隔离、换盘、SMB 并发及播放回归验证。此次未重跑浏览器或实机验收。
+
+## 2026-12-28　M20 接手与 E4、E5 隔离测试包
+
+以 5c0519e 为基线。仅使用本机临时目录、合成样本、回环网络、临时测试卷和模拟系统命令。未连接线上环境，未安装或切换服务，未触碰真实下载或媒体盘。Git 已忽略 .workbuddy 目录，git check-ignore -v 命中且 git ls-files 无记录。
+
+### 已实现
+
+- 将前次复核中的失败用例纳入仓库。Windows 清理按批次记录运行代次，核对更新行数，在删除前串行处理否决和最终调用。回执、逐项许可、删除前共三处分别测试取消和永久保留，再模拟重启核对原件。结果不明时保留人工对账，无法撤回已经进入系统删除调用的动作。
+- 修复接收开关保存落后一版、断流少算、授权子目录越界、重启后已提交批次回执、播放优先与客户端限速。发送端复用同一证书绑定的连接池。修复管道退出阻塞，令牌复制失败时拒绝任务。绑定选择器仅显示 .lpmove，两端展示相同短指纹。
+- 常驻版用受管 Samba 写盘身份启动独立助手，经继承的 Unix socketpair 接入原有服务。启动时核对共享模板、挂载与身份，隔离暂存和保护目录。旧共享需先重新应用原范围。接收默认关闭。管理页面、播放进程及外网协议沿用原入口，不增加公网端口。
+- 提供 Windows x64 便携构建脚本、当前用户一键入口、既有项目密钥签名的 ARM64 2001 包、全新安装器以及 [操作指南](docs/MOVE_OPERATIONS.md)。仅供隔离测试，不代表通过整个 MOVE_ACCEPTANCE 矩阵。
+
+### 环境与验证
+
+Windows amd64，PowerShell 7.7.0，Go 1.26.12，Flutter 3.50.4，Dart 3.14.4，LLVM-MinGW 20261215，WSL Ubuntu amd64。Go 使用本地缓存，普通构建禁用 CGO，竞态检查使用 clang。命令分别在所述目录执行。
+
+- server 下设置 LITEPLAY_BROWSER_TEST=1、LITEPLAY_RELAY_DART=1，执行 `go test -count=1 -timeout=300s -p 1 ./...` 及 `go vet ./...` 最终全部通过。此前 TestWholeVolumeBrowser 在填写管理码、点击登录两个不同步骤各超时一次，TestCleanupPermitExpiry 在测试夹具准备时超时一次。后续单独安排整轮串行测试通过，未放宽超时或跳过失败用例。管理中心浏览器用例检查签发和作废，新增页面短指纹与下载文件一致的断言。
+- server 下 `go test -count=20 -run 'TestRunnerStop|TestStopBeforeFirstMessage' ./internal/movehost` 通过。重点竞态检查 `go test -race -count=1 -p 2 -run 'TestAudit|TestStopBeforeFirst|TestRunnerStop|TestMoveReceiverBridge|TestSettingsRestart|TestCommittedRestart|TestNarrowDevice|TestTokenFailure|TestReusePinnedClient' . ./internal/movehost ./internal/movesink ./internal/movesource` 四包通过。
+- move_ui 下 `flutter build windows --no-pub` 缺少 Visual Studio 工具链。改用 `pwsh -File move_ui/build-portable.ps1 -Destination <临时新目录>` 离线构建通过。LITEPLAY_MOVE_BIN 指向打包后的宿主，`flutter analyze --no-pub`、`flutter test --no-pub -r expanded` 通过 18 项，含真实管道往返。解压后用临时 LocalAppData 启动宿主及管理器，确认发现文件生成、图形进程有响应，随后停止测试进程。未人工操作桌面。client 下 Flutter 测试通过 28 项，另通过 tool/buffer_check.dart 专项检查。
+- 使用 GOOS=linux 和 GOARCH=arm64 执行 `go -C server build -trimpath -ldflags="-s -w" -o <临时文件> .`，再执行 `python -B deploy/linux/build-appliance.py <临时文件> <临时输出> 2001 --existing-key`。WSL 以 LITEPLAY_DIST 指定输出，运行 deploy/linux 下 test-host.py（7 项，含签名验证、损坏包拒绝及回退）、test-samba.py（17 项）、test-format.py（6 项，临时镜像）。前两组以 WSL root 运行模拟用例，普通用户首次运行不满足目录属主断言。WSL 报过 systemd 用户会话未启动，测试不依赖该会话。
+- 用 `go test -c` 构建 Linux amd64 测试，在 WSL 执行 `-test.run '^TestMove(ReceiverBridge|PrivateDirectories|CopyEndToEnd)$'` 和完整 movesink 测试通过。先前出现一次 TestQuotaLedger SQLite I/O 错误，单独重跑 5 轮通过，另一次 TestCleanupTargetTamper 夹具超时，整包复跑通过。暂未确定偶发失败原因。
+- 成品目录为用户 tmp 下 LitePlay-M20-2001。已检查签名包中的 ARM64 二进制与构建输入一致、Windows x64 压缩包的 15 个文件、CRC 和解压后的关键文件。构建 2001 的 SHA-256 为 cfb63bb474d335f882ecfa911f319436704e704ebec07c988158783b70843aad，Windows 包为 cbfefc85c9e33833292300432edaa0030b62f6bcab986f753fe5ec0c5b9f1f86。
+
+### 未验收项和下一步
+
+仅允许隔离测试。先在备用盘验证真实 ARM64 助手启动、只读播放器、旧客户端和绑定，再用“仅复制”核验内容、断网续传和播放优先。真实双账户、SCM 注销重启、第二个 SMB 客户端、拔盘换盘、断电注入、跨月额度、慢链路矩阵、大文件和长时播放待测。完成独立删除阻断验收前不要用真实原件做搬移。未执行阶段 F 或公司服务器变更。

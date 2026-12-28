@@ -1,6 +1,7 @@
 package movesource
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/url"
@@ -25,6 +26,10 @@ CREATE TABLE IF NOT EXISTS cleanup_batches (
  unknown INTEGER NOT NULL DEFAULT 0,
  confirmed_at INTEGER NOT NULL DEFAULT 0,
  updated INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS cleanup_runs (
+ batch_id TEXT PRIMARY KEY NOT NULL,
+ run_id TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS cleanup_ledger (
  batch_id TEXT NOT NULL,
@@ -166,31 +171,79 @@ func ensureLedger(db *sql.DB, t *Task, state string, now int64) error {
 	return tx.Commit()
 }
 
-func setLedgerBatchState(db *sql.DB, batchID, state string, deleted, retained, unknown int, now int64) error {
-	_, err := db.Exec(`UPDATE cleanup_batches SET state=?,deleted=?,retained=?,unknown=?,updated=? WHERE batch_id=?`,
-		state, deleted, retained, unknown, now, batchID)
-	return err
-}
-
-// writeLedgerIntent 提交删除意图：动作编号、许可挑战与有效期。
-// 必须先于删除系统调用可靠落盘（契约 5.3）。
-func writeLedgerIntent(db *sql.DB, batchID, fileID, actionID, challenge string, expires, now int64) error {
-	_, err := db.Exec(`UPDATE cleanup_ledger SET phase='intent',action_id=?,permit_challenge=?,permit_expires=?,updated=?
-		WHERE batch_id=? AND file_id=? AND result=''`,
-		actionID, challenge, expires, now, batchID, fileID)
-	return err
-}
-
-// writeLedgerResult 提交本地清理结果。结果一经写入不可被旧请求覆盖。
-func writeLedgerResult(db *sql.DB, batchID, fileID, result string, notified bool, now int64) error {
-	n := 0
-	if notified {
-		n = 1
+// 任何条件更新未命中都表示本次授权已失效。不能仅根据 Exec 的错误决定是否删除。
+func changed(res sql.Result, err error) error {
+	if err != nil {
+		return err
 	}
-	_, err := db.Exec(`UPDATE cleanup_ledger SET phase='done',result=?,notified=?,updated=?
-		WHERE batch_id=? AND file_id=? AND result=''`,
-		result, n, now, batchID, fileID)
-	return err
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("清理状态已变，本次操作停止")
+	}
+	return nil
+}
+
+// 新执行轮次使旧协程失效。否决与重试也通过 SQLite 立即事务串行，覆盖独立 CLI 进程。
+func claimRun(ctx context.Context, db *sql.DB, t *Task, run string, retry bool) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if err = changed(tx.Exec(`UPDATE cleanup_batches SET state='preflight'
+ WHERE batch_id=? AND mode='move' AND digest=? AND dir_id=?
+ AND (state IN ('preflight','cleaning','partial') OR (state='cancelled' AND ?))`, t.BatchID, t.Digest, t.DirID, retry)); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`INSERT OR REPLACE INTO cleanup_runs(batch_id,run_id) VALUES(?,?)`, t.BatchID, run); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`UPDATE cleanup_ledger SET result='',phase='pending',action_id='',permit_challenge='',permit_expires=0,notified=0 WHERE batch_id=? AND result='failed'`, t.BatchID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+const activeRun = " AND batch_id IN (SELECT batch_id FROM cleanup_runs WHERE run_id=?)"
+
+func writeLedgerIntent(db *sql.DB, batchID, fileID, actionID, challenge string, expires, now int64, run string) error {
+	return changed(db.Exec(`UPDATE cleanup_ledger SET phase='intent',action_id=?,permit_challenge=?,permit_expires=?,updated=?
+ WHERE batch_id=? AND file_id=? AND result=''`+activeRun, actionID, challenge, expires, now, batchID, fileID, run))
+}
+
+type ledgerWriter interface {
+	Exec(string, ...any) (sql.Result, error)
+}
+
+func writeLedgerResult(db ledgerWriter, batchID, fileID, result string, now int64, run string) error {
+	return changed(db.Exec(`UPDATE cleanup_ledger SET phase='done',result=?,notified=0,updated=?
+ WHERE batch_id=? AND file_id=? AND result=''`+activeRun, result, now, batchID, fileID, run))
+}
+
+// 同一事务内汇总明细与状态。保留/取消不被后续回调覆盖。
+func summarize(tx *sql.Tx, batchID, state string, now int64) error {
+	var deleted, retained, unknown int
+	if err := tx.QueryRow(`SELECT SUM(result='deleted'),SUM(result NOT IN ('deleted','unknown')),SUM(result='unknown')
+ FROM cleanup_ledger WHERE batch_id=?`, batchID).Scan(&deleted, &retained, &unknown); err != nil {
+		return err
+	}
+	if state == "" {
+		switch {
+		case retained+unknown == 0:
+			state = batchDone
+		case unknown > 0:
+			state = batchUnknown
+		default:
+			state = batchPartial
+		}
+	}
+	return changed(tx.Exec(`UPDATE cleanup_batches SET state=?,deleted=?,retained=?,unknown=?,updated=? WHERE batch_id=?`, state, deleted, retained, unknown, now, batchID))
 }
 
 func markLedgerNotified(db *sql.DB, batchID, fileID string, now int64) error {

@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
 	"liteplay/server/internal/moveproto"
@@ -38,10 +39,13 @@ func (e *Error) Error() string { return e.Message }
 // Engine 是当前用户模式的发送端引擎。Dir 是项目外的状态目录。
 // Protect/Unprotect 由运行平台提供（Windows 为 DPAPI）。
 type Engine struct {
-	Dir       string
-	Now       func() time.Time
-	Protect   func([]byte) ([]byte, error)
-	Unprotect func([]byte) ([]byte, error)
+	// 只有源文件操作需要临时使用调用者身份。账本与 DPAPI 始终使用宿主身份。
+	sourceUser func(func() error) error
+	pool       *clientPool
+	Dir        string
+	Now        func() time.Time
+	Protect    func([]byte) ([]byte, error)
+	Unprotect  func([]byte) ([]byte, error)
 	// Client 与 Base 仅供测试注入；生产为 nil/空，按绑定证书构造固定信任 TLS，
 	// 端点取自绑定文件。Base 只允许在测试中覆盖拨号地址，不放宽证书校验。
 	Client *http.Client
@@ -56,7 +60,7 @@ func New(dir string) (*Engine, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	e := &Engine{Dir: dir, Now: time.Now, Protect: protect, Unprotect: unprotect}
+	e := &Engine{pool: new(clientPool), Dir: dir, Now: time.Now, Protect: protect, Unprotect: unprotect}
 	return e, nil
 }
 
@@ -76,6 +80,10 @@ func writePrivate(name string, data []byte) error {
 	}
 	defer os.Remove(f.Name())
 	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
 		f.Close()
 		return err
 	}
@@ -122,6 +130,9 @@ func (e *Engine) ImportBinding(raw []byte) (*BindingState, error) {
 	if err != nil {
 		return nil, errors.New("无法保护绑定秘密")
 	}
+	if err := os.Remove(e.path("token.bin")); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
 	if err := writePrivate(e.path("secret.bin"), protected); err != nil {
 		return nil, err
 	}
@@ -148,6 +159,20 @@ func (e *Engine) token() (string, error) {
 	return string(plain), nil
 }
 
+// 同一绑定下复用中转连接，避免每个分块都占用一条新的反向通道。
+type clientPool struct {
+	sync.Mutex
+	base, host, cert, pin string
+	client                *http.Client
+}
+
+func (p *clientPool) reset() {
+	if p.client != nil {
+		p.client.CloseIdleConnections()
+		p.client = nil
+	}
+}
+
 // client 构造固定信任家庭端点证书的 TLS 客户端。不接受跳过验证、
 // 任意证书回调、明文 HTTP 或跨主机重定向。
 func (e *Engine) client() (*http.Client, string, error) {
@@ -162,6 +187,14 @@ func (e *Engine) client() (*http.Client, string, error) {
 	if e.Client != nil {
 		return e.Client, base, nil
 	}
+	p := e.pool
+	p.Lock()
+	defer p.Unlock()
+	b := st.Binding
+	if p.client != nil && p.base == base && p.host == b.RelayHost && p.cert == b.Certificate && p.pin == b.Fingerprint {
+		return p.client, base, nil
+	}
+	p.reset()
 	der, err := base64.StdEncoding.DecodeString(st.Binding.Certificate)
 	if err != nil {
 		return nil, "", errors.New("证书编码无效")
@@ -176,11 +209,13 @@ func (e *Engine) client() (*http.Client, string, error) {
 	roots := x509.NewCertPool()
 	roots.AddCert(cert)
 	tr := &http.Transport{
-		TLSClientConfig:   &tls.Config{RootCAs: roots, ServerName: st.Binding.RelayHost, MinVersion: tls.VersionTLS13},
-		DisableKeepAlives: false,
+		TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: st.Binding.RelayHost, MinVersion: tls.VersionTLS13},
+		IdleConnTimeout: 45 * time.Second, MaxIdleConnsPerHost: 1, MaxConnsPerHost: 2,
 	}
-	return &http.Client{Transport: tr, Timeout: 30 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, base, nil
+	p.base, p.host, p.cert, p.pin = base, b.RelayHost, b.Certificate, b.Fingerprint
+	p.client = &http.Client{Transport: tr, Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return p.client, base, nil
 }
 
 // call 发送控制请求。out 为 nil 时忽略响应体。
@@ -362,10 +397,28 @@ func (e *Engine) Dirs(dirID, cursor string) (moveproto.DirPage, error) {
 
 // Forget 清除本机绑定与凭据（不影响树莓派已发布文件）。
 func (e *Engine) Forget() error {
+	e.pool.Lock()
+	defer e.pool.Unlock()
+	e.pool.reset()
 	for _, name := range []string{"binding.json", "secret.bin", "token.bin"} {
 		if err := os.Remove(e.path(name)); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
 	return nil
+}
+
+// ForSource 返回独立视图，避免并行管道请求之间共享身份。
+func (e *Engine) ForSource(asUser func(func() error) error) *Engine {
+	clone := *e
+	clone.sourceUser = asUser
+	return &clone
+}
+
+func asSource[T any](e *Engine, op func() (T, error)) (out T, err error) {
+	if e.sourceUser == nil {
+		return op()
+	}
+	err = e.sourceUser(func() error { var opErr error; out, opErr = op(); return opErr })
+	return out, err
 }

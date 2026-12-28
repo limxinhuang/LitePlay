@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:liteplay_move_ui/app_state.dart';
 import 'package:liteplay_move_ui/home_page.dart';
+import 'package:liteplay_move_ui/file_picker.dart';
 import 'package:liteplay_move_ui/host_api.dart';
 
 class FakeHost implements MoveHostClient {
@@ -265,6 +266,10 @@ Future<void> teardownHome(WidgetTester tester, AppState state) async {
 }
 
 void main() {
+  test('绑定选择器仅显示 lpmove，视频选择器保留常用扩展名', () {
+    expect(fileFilter(binding: true).split('\u0000'), ['搬移绑定文件', '*.lpmove', '', '']);
+    expect(fileFilter(binding: false), contains('*.mp4'));
+  });
   testWidgets('连接后显示状态栏与绑定面板', (tester) async {
     final fake = FakeHost();
     final state = await pumpHome(tester, fake);
@@ -436,6 +441,33 @@ void main() {
     expect(find.byKey(const Key('cleanup-keep')), findsNothing);
     expect(find.byKey(const Key('cleanup-retry')), findsNothing);
     expect(find.text('已清理 2 · 保留 0 · 未知 0'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    await teardownHome(tester, state);
+  });
+
+  testWidgets('永久保留后不能重试清理', (tester) async {
+    final fake = enrolledFake();
+    fake.cleanupState = 'kept';
+    fake.cleanupDeleted = 0;
+    fake.cleanupRetained = 2;
+    fake.taskList = [
+      TaskInfo.fromJson({
+        'batchId': 'batch-0001',
+        'mode': 'move',
+        'created': 1700000000000,
+        'fileCount': 2,
+        'totalBytes': 2048,
+        'state': 'done',
+        'error': '',
+      }),
+    ];
+    final state = await pumpHome(tester, fake);
+    await tester.tap(find.byKey(const Key('cleanup-batch-0001')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('cleanup-keep')), findsNothing);
+    expect(find.byKey(const Key('cleanup-retry')), findsNothing);
+    expect(find.text('已清理 0 · 保留 2 · 未知 0'), findsOneWidget);
     await tester.tap(find.text('关闭'));
     await tester.pumpAndSettle();
     await teardownHome(tester, state);

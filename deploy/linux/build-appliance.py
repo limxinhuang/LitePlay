@@ -2,6 +2,7 @@
 import argparse
 import base64
 import gzip
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -43,6 +44,12 @@ def build(binary, dest, number, key):
         compile(content,name,"exec")
         pkg[name] = content
     data = gzip.compress(json.dumps(pkg,separators=(",",":")).encode(),mtime=0)
+    dest.mkdir(parents=True,exist_ok=True)
+    if key is None:
+        out=dest/f"LitePlay-{number}.unsigned.gz"
+        out.write_bytes(data)
+        manifest(dest,[out])
+        return
     signed = key.sign(data)+data
     if len(signed) > 48 << 20:
         raise ValueError("升级包超过 48 MiB")
@@ -61,6 +68,12 @@ exec /usr/bin/sudo -- /usr/bin/python3 -I -B - <<'LITEPLAY_INSTALL'
     dest.mkdir(parents=True,exist_ok=True)
     (dest/"install-liteplay.sh").write_bytes(script.encode())
     (dest/f"LitePlay-{number}.lpu").write_bytes(signed)
+    manifest(dest,[dest/"install-liteplay.sh",dest/f"LitePlay-{number}.lpu"])
+
+
+def manifest(dest, files):
+    content = "".join(hashlib.sha256(path.read_bytes()).hexdigest()+"  "+path.name+"\n" for path in files)
+    (dest/"SHA256SUMS").write_bytes(content.encode("ascii"))
 
 
 if __name__ == "__main__":
@@ -69,6 +82,18 @@ if __name__ == "__main__":
     parser.add_argument("dest",type=Path)
     parser.add_argument("number",type=int)
     parser.add_argument("--keys",type=Path,default=Path(os.environ.get("LOCALAPPDATA",Path.home()/".local/share"))/"LitePlay/signing")
+    parser.add_argument("--unsigned",action="store_true",help="仅生成待签负载，不创建或读取密钥")
+    parser.add_argument("--existing-key",action="store_true",help="仅用已有项目密钥，缺失时拒绝")
     args = parser.parse_args()
     os.umask(0o077)
-    build(args.binary,args.dest,args.number,keypair(args.keys))
+    if args.existing_key and not (args.keys/"release.key").is_file():
+        parser.error("缺少既有签名密钥，不能生成可升级包")
+    if args.unsigned:
+        key=None
+    elif args.existing_key:
+        if args.keys.resolve().is_relative_to(linux.parents[1]):
+            parser.error("签名密钥必须保存在项目外")
+        key=Ed25519PrivateKey.from_private_bytes((args.keys/"release.key").read_bytes())
+    else:
+        key=keypair(args.keys)
+    build(args.binary,args.dest,args.number,key)

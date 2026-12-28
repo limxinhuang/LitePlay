@@ -107,6 +107,9 @@ func (h *Host) Close() error {
 	h.closed = true
 	for _, j := range h.jobs {
 		j.cancel()
+		if j.state == "queued" && j.impClose != nil {
+			j.impClose()
+		}
 	}
 	h.mu.Unlock()
 	h.cancel()
@@ -291,20 +294,16 @@ func (h *Host) opPreview(req *Request, caller Caller) *Response {
 	if req.DirID == "" {
 		return failResp(req.RequestID, CodeBadRequest, "请先选择目标目录")
 	}
+	if caller.Impersonate == nil && h.Mode == "service" {
+		return failResp(req.RequestID, CodeDenied, "无法取得调用者身份")
+	}
+	engine := h.Engine.ForSource(caller.Impersonate)
 	var task *movesource.Task
 	var err error
-	prep := func() error {
-		if mode == "move" {
-			task, err = h.Engine.PrepareMove(req.Paths, req.DirID)
-		} else {
-			task, err = h.Engine.Prepare(req.Paths, req.DirID)
-		}
-		return err
-	}
-	if caller.Impersonate != nil {
-		err = caller.Impersonate(prep)
+	if mode == "move" {
+		task, err = engine.PrepareMove(req.Paths, req.DirID)
 	} else {
-		err = prep()
+		task, err = engine.Prepare(req.Paths, req.DirID)
 	}
 	if err != nil {
 		return engineFail(req.RequestID, err)
@@ -399,6 +398,10 @@ func (h *Host) opConfirm(req *Request, caller Caller) *Response {
 		return failResp(req.RequestID, CodeBusy, "宿主正在停止")
 	}
 	j := h.newJobLocked(task, "transfer", caller, req.MaxMbps, req.ChunkBytes)
+	if j == nil {
+		h.mu.Unlock()
+		return failResp(req.RequestID, CodeDenied, "无法取得调用者身份，任务未启动")
+	}
 	h.jobs[task.BatchID] = j
 	h.queue = append(h.queue, j)
 	h.startWorkerLocked()
@@ -421,9 +424,18 @@ func (h *Host) newJobLocked(task *movesource.Task, kind string, caller Caller, m
 	}
 	// 服务模式：后台任务持有独立寿命的调用者令牌副本，连接断开不失效。
 	if caller.JobImpersonate != nil {
-		if imp, closer, err := caller.JobImpersonate(); err == nil {
-			j.imp, j.impClose = imp, closer
+		imp, closer, err := caller.JobImpersonate()
+		if err != nil || imp == nil || closer == nil {
+			if closer != nil {
+				closer()
+			}
+			cancel()
+			return nil
 		}
+		j.imp, j.impClose = imp, closer
+	} else if h.Mode == "service" {
+		cancel()
+		return nil
 	}
 	return j
 }
@@ -489,11 +501,7 @@ func safeJobError(err error) string {
 	if errors.As(err, &pe) {
 		return pe.Message
 	}
-	msg := err.Error()
-	if len(msg) > 160 {
-		msg = msg[:160]
-	}
-	return msg
+	return "任务中断，请检查连接、权限与清理记录"
 }
 
 func (h *Host) runJob(j *job) error {
@@ -501,40 +509,36 @@ func (h *Host) runJob(j *job) error {
 	opts.Progress = func(name string, done, total int64) {
 		h.emit(Event{BatchID: j.batchID, Kind: "progress", File: name, Done: done, Total: total})
 	}
-	run := func() error {
-		if j.kind == "cleanup" {
-			rep, err := h.Engine.RetryCleanup(j.ctx, j.task, opts)
-			if rep != nil {
-				h.emit(Event{BatchID: j.batchID, Kind: "cleanup", State: rep.State,
-					Deleted: rep.Deleted, Retained: rep.Retained, Unknown: rep.Unknown})
-			}
-			return err
+	engine := h.Engine.ForSource(j.imp)
+
+	if j.kind == "cleanup" {
+		rep, err := engine.RetryCleanup(j.ctx, j.task, opts)
+		if rep != nil {
+			h.emit(Event{BatchID: j.batchID, Kind: "cleanup", State: rep.State,
+				Deleted: rep.Deleted, Retained: rep.Retained, Unknown: rep.Unknown})
 		}
-		rec, err := h.Engine.Run(j.ctx, j.task, opts)
+		return err
+	}
+	rec, err := engine.Run(j.ctx, j.task, opts)
+	if err != nil {
+		return err
+	}
+	h.emit(Event{BatchID: j.batchID, Kind: "state", State: "committed",
+		Message: fmt.Sprintf("%d 个文件已发布并回读核验", len(rec.Files))})
+	if j.task.Mode == "move" {
+		rep, err := engine.RunCleanup(j.ctx, j.task, opts)
+		if rep != nil {
+			h.emit(Event{BatchID: j.batchID, Kind: "cleanup", State: rep.State,
+				Deleted: rep.Deleted, Retained: rep.Retained, Unknown: rep.Unknown})
+		}
 		if err != nil {
 			return err
 		}
-		h.emit(Event{BatchID: j.batchID, Kind: "state", State: "committed",
-			Message: fmt.Sprintf("%d 个文件已发布并回读核验", len(rec.Files))})
-		if j.task.Mode == "move" {
-			rep, err := h.Engine.RunCleanup(j.ctx, j.task, opts)
-			if rep != nil {
-				h.emit(Event{BatchID: j.batchID, Kind: "cleanup", State: rep.State,
-					Deleted: rep.Deleted, Retained: rep.Retained, Unknown: rep.Unknown})
-			}
-			if err != nil {
-				return err
-			}
-			if rep.State != "done" {
-				return fmt.Errorf("清理未完成：已清理 %d 保留 %d 未知 %d", rep.Deleted, rep.Retained, rep.Unknown)
-			}
+		if rep.State != "done" {
+			return fmt.Errorf("清理未完成：已清理 %d 保留 %d 未知 %d", rep.Deleted, rep.Retained, rep.Unknown)
 		}
-		return nil
 	}
-	if j.imp != nil {
-		return j.imp(run)
-	}
-	return run()
+	return nil
 }
 
 func (h *Host) opTasks(req *Request) *Response {
@@ -595,14 +599,15 @@ func (h *Host) opControl(req *Request, caller Caller) *Response {
 			return engineFail(req.RequestID, err)
 		}
 	case "cancel":
+		h.stopLocalJob(req.BatchID)
+		if task, err := h.Engine.LoadTask(req.BatchID); err == nil && task.Mode == "move" {
+			if err = h.Engine.CancelCleanup(req.BatchID); err != nil {
+				return engineFail(req.RequestID, err)
+			}
+		}
 		if err := h.Engine.Cancel(req.BatchID, req.Revision); err != nil {
 			return engineFail(req.RequestID, err)
 		}
-		h.mu.Lock()
-		if j, ok := h.jobs[req.BatchID]; ok {
-			j.cancel()
-		}
-		h.mu.Unlock()
 	case "resume":
 		// 继续/重试：远端若暂停先恢复，再重新入队从权威进度续传。
 		st, err := h.Engine.BatchStatus(req.BatchID)
@@ -633,6 +638,10 @@ func (h *Host) opControl(req *Request, caller Caller) *Response {
 			return &Response{RequestID: req.RequestID, Code: CodeOK, Task: &info}
 		}
 		j := h.newJobLocked(task, "transfer", caller, req.MaxMbps, req.ChunkBytes)
+		if j == nil {
+			h.mu.Unlock()
+			return failResp(req.RequestID, CodeDenied, "无法取得调用者身份，任务未启动")
+		}
 		h.jobs[req.BatchID] = j
 		h.queue = append(h.queue, j)
 		h.startWorkerLocked()
@@ -677,6 +686,10 @@ func (h *Host) opCleanupRetry(req *Request, caller Caller) *Response {
 		return &Response{RequestID: req.RequestID, Code: CodeOK, Task: &info}
 	}
 	j := h.newJobLocked(task, "cleanup", caller, req.MaxMbps, req.ChunkBytes)
+	if j == nil {
+		h.mu.Unlock()
+		return failResp(req.RequestID, CodeDenied, "无法取得调用者身份，任务未启动")
+	}
 	h.jobs[req.BatchID] = j
 	h.queue = append(h.queue, j)
 	h.startWorkerLocked()
@@ -689,10 +702,18 @@ func (h *Host) opCleanupRetry(req *Request, caller Caller) *Response {
 	return &Response{RequestID: req.RequestID, Code: CodeOK, Task: &info}
 }
 
+func (h *Host) stopLocalJob(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if j := h.jobs[id]; j != nil {
+		j.cancel()
+	}
+}
 func (h *Host) opCleanupCancel(req *Request) *Response {
 	if req.BatchID == "" {
 		return failResp(req.RequestID, CodeBadRequest, "缺少批次编号")
 	}
+	h.stopLocalJob(req.BatchID)
 	if err := h.Engine.CancelCleanup(req.BatchID); err != nil {
 		return engineFail(req.RequestID, err)
 	}
@@ -703,6 +724,7 @@ func (h *Host) opCleanupKeep(req *Request) *Response {
 	if req.BatchID == "" {
 		return failResp(req.RequestID, CodeBadRequest, "缺少批次编号")
 	}
+	h.stopLocalJob(req.BatchID)
 	rep, err := h.Engine.KeepCleanup(req.BatchID)
 	if err != nil {
 		return engineFail(req.RequestID, err)
@@ -802,6 +824,15 @@ func WriteHostInfo(dir, pipe, mode, build string, pid int) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	if mode == "service" {
+		rec, err := LoadOwner(dir)
+		if err != nil {
+			return err
+		}
+		if err = grantDiscovery(tmp.Name(), rec.OwnerSID); err != nil {
+			return err
+		}
 	}
 	return os.Rename(tmp.Name(), filepath.Join(dir, "host.json"))
 }

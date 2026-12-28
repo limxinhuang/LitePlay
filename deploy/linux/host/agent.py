@@ -7,6 +7,7 @@ from pathlib import Path
 import pwd
 import select
 import signal
+import stat
 import socket
 import ssl
 import subprocess
@@ -106,10 +107,11 @@ class Host:
         self.addr = network(self.cfg)
         self.ip = str(self.addr.ip)
         self.worker = None
+        self.receiver = None
         self.notice = ""
         self.restart = False
 
-    def spawn(self, args, channel=None):
+    def spawn(self, args, channel=None, move=None):
         owner = self.owner
         env = dict(HOME=owner.pw_dir, PATH=os.environ["PATH"], LANG="C.UTF-8", USER=owner.pw_name)
         if channel:
@@ -117,11 +119,64 @@ class Host:
             env["LITEPLAY_NETWORK"] = str(self.addr.network)
         else:
             env["LITEPLAY_RELAY_DIR"] = str(boot.STATE/"ui")
+        if move:
+            env["LITEPLAY_MOVE_FD"] = str(move.fileno())
         return subprocess.Popen(["/usr/bin/setpriv","--no-new-privs",boot.release(self.build)/"liteplay",*args],
             user=owner.pw_uid,group=owner.pw_gid,extra_groups=[],env=env,
             cwd=boot.STATE/"ui" if channel else owner.pw_dir,
-            pass_fds=(channel.fileno(),) if channel else (), stdin=subprocess.DEVNULL,
+            pass_fds=tuple(fd.fileno() for fd in (channel,move) if fd), stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+
+    def stop_receiver(self):
+        proc = self.receiver
+        if proc and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(12)
+            except subprocess.TimeoutExpired:
+                raise Refused("接收助手仍在停止，未切换硬盘或共享。请稍后重试。")
+        self.receiver = None
+
+    def move_channel(self, uuid, dev):
+        mode = self.cfg["share"]
+        if mode not in ("media","whole"):
+            return None
+        views = s.check_volume(uuid,dev)
+        require(views.get(s.disk)==(dev,False) and views.get(s.public)==(dev,True),
+                "搬移需要已核实的可写共享和只读播放挂载。")
+        account = self.account()
+        require(json.loads(s.record.read_bytes())["uuid"] == uuid and account.pw_uid!=self.owner.pw_uid,
+                "共享身份或硬盘已变化，搬移停用。")
+        require(s.existing_scope(self.addr)==(mode=="whole"),"共享范围已变化。")
+        original = s.conf.read_bytes()
+        require(s.share_config(original,self.addr,mode=="whole")==original,
+                "请在文件共享页重新应用原共享范围，以隔离搬移暂存区。")
+        require(not command("systemctl","is-active","--quiet","smbd",check=False).returncode,
+                "共享未运行，搬移已停用。")
+        require(s.driver(uuid) in ("ntfs3","ext4"),"不支持此硬盘。")
+        data = boot.STATE/("move-"+uuid+"-"+mode)
+        if not os.path.lexists(data):
+            data.mkdir(mode=0o700)
+            os.chown(data,account.pw_uid,account.pw_gid,follow_symlinks=False)
+        st=data.lstat()
+        require(stat.S_ISDIR(st.st_mode) and st.st_uid==account.pw_uid and st.st_gid==account.pw_gid
+                and stat.S_IMODE(st.st_mode)==0o700,"搬移状态目录异常，未接管。")
+        player, helper = socket.socketpair()
+        try:
+            env=dict(HOME=str(data),PATH=os.environ["PATH"],LANG="C.UTF-8",USER=account.pw_name,
+                     LITEPLAY_MOVE_FD=str(helper.fileno()),LITEPLAY_MOVE_DEV=dev,
+                     LITEPLAY_MOVE_UUID=uuid,LITEPLAY_MOVE_SHARE=mode)
+            self.receiver=subprocess.Popen(["/usr/bin/setpriv","--no-new-privs",
+                boot.release(self.build)/"liteplay","move-receiver"],env=env,
+                user=account.pw_uid,group=account.pw_gid,extra_groups=[],umask=0o027,
+                cwd=data,pass_fds=(helper.fileno(),),stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            return player
+        except Exception:
+            player.close()
+            raise
+        finally:
+            helper.close()
 
     def save(self, **values):
         updated = dict(self.cfg,**values)
@@ -142,7 +197,20 @@ class Host:
                 "-whole-volume" if self.cfg["mode"]=="full" else "-shared-only"]
         if uuid != self.cfg["legacy"]:
             args.append("-volume-library")
-        self.worker = self.spawn(args)
+        self.stop_receiver()
+        move = None
+        try:
+            move = self.move_channel(uuid,dev)
+        except (Exception,SystemExit) as exc:
+            self.notice = str(exc) if isinstance(exc,Refused) else "搬移助手未能启动，播放仍可使用。"
+        try:
+            self.worker = self.spawn(args,move=move)
+        except Exception:
+            self.stop_receiver()
+            raise
+        finally:
+            if move:
+                move.close()
         require(reachable(self.ip,8080,self.worker),"播放服务未启动，请检查 8080 端口和媒体盘读取权限。")
 
     def device(self, uuid):
@@ -268,6 +336,9 @@ class Host:
         if op=="status":
             return self.status()
         if op in ("update","rollback"):
+            if op=="rollback":
+                require(self.cfg["share"]=="off","回退前请先关闭文件共享，并确认旧版无法访问暂存内容。")
+            self.stop_receiver()
             try:
                 boot.schedule(body if op=="update" else None)
             except (ValueError,KeyError,OSError,subprocess.SubprocessError):
@@ -283,6 +354,7 @@ class Host:
             require(uuid and q.get("uuid")==uuid,"媒体盘已变化，请刷新。")
             dev = self.device(uuid)
             require(s.public in s.mounts(),"请先挂载媒体盘。")
+            self.stop_receiver()
             stop(self.worker)
             if op=="unmount":
                 if s.disk in s.mounts() or self.cfg["share"]!="off":
@@ -371,6 +443,9 @@ def serve(build):
                         time.sleep(1)
                 if time.monotonic() >= check:
                     check = time.monotonic()+15
+                    if host.receiver and host.receiver.poll() is not None:
+                        host.receiver=None
+                        host.notice="搬移助手已退出，播放未中断。请核对硬盘后重启播放服务。"
                     if network(host.cfg)!=host.addr:
                         return
                     if host.cfg["enabled"] and not host.running():
@@ -386,6 +461,7 @@ def serve(build):
         pass
     finally:
         stop(panel)
+        stop(host.receiver)
         stop(host.worker)
         parent.close()
         lock.close()

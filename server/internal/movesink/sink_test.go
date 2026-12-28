@@ -399,3 +399,34 @@ func TestScopeAndStaging(t *testing.T) {
 		}
 	}
 }
+
+func TestNarrowDevice(t *testing.T) {
+	tree := movetest.NewTree(t)
+	s := openSink(t, tree, ".")
+	if err := os.Mkdir(filepath.Join(tree.Target, "chosen"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	e, secret, err := s.CreateEnrollment("win", "chosen", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte(randomID()))
+	d, err := s.Enroll(e.ID, secret, randomID(), "win", digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps, err := s.Capabilities(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps.RootDirID == s.ScopeID() {
+		t.Fatal("绑定越过子目录")
+	}
+	if _, err := s.ListDirs(d.ID, s.ScopeID(), "", 1); err == nil {
+		t.Fatal("允许访问上级")
+	}
+	page, err := s.ListDirs(d.ID, caps.RootDirID, "", 10)
+	if err != nil || page.ParentID != "" || len(page.Breadcrumb) != 1 {
+		t.Fatal("范围边界错误", err)
+	}
+}

@@ -496,3 +496,26 @@ func TestCleanupReadOnlySink(t *testing.T) {
 	}
 	tree.VerifyOutside(t)
 }
+
+func TestCommittedRestartReceipt(t *testing.T) {
+	tree := movetest.NewTree(t)
+	s := openSink(t, tree, ".")
+	d, _ := enrollDevice(t, s, "电脑")
+	data := movetest.Bytes(88, 32768)
+	batch, raw, digest := makeMoveBatch(t, s, d.ID, s.ScopeID(), []string{"恢复.mkv"}, [][]byte{data})
+	manifest := commitMoveBatch(t, s, d.ID, batch, raw, [][]byte{data})
+	epoch := s.Epoch()
+	s.Close()
+	s = openSink(t, tree, ".")
+	if _, err := s.ListDirs(d.ID, manifest.DirID, "", 10); err == nil {
+		t.Fatal("旧引用不可枚举")
+	}
+	rec, err := s.Receipt(d.ID, batch, digest, cleanupChallenge())
+	if err != nil || rec.Epoch == epoch || rec.DirID != manifest.DirID {
+		t.Fatal("新回执未绑定原始目标", err)
+	}
+	res, err := waitCleanup(t, s, d.ID, batch, rec.ReceiptID, manifest.Files[0].FileID, cleanupChallenge(), rec.Files[0].FinalIdentity)
+	if err != nil || res.Permit == nil {
+		t.Fatal("重新核验失败", err)
+	}
+}

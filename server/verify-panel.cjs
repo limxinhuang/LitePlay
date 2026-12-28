@@ -95,6 +95,7 @@ async function run(){
     await download.saveAs(bindingPath);
     const binding=JSON.parse(fs.readFileSync(bindingPath,'utf8'));
     assert.ok(binding.enrollment&&binding.secret&&binding.fingerprint);
+    assert.ok((await page.textContent('#moveFingerprint')).includes(binding.fingerprint));
     assert.equal(await page.evaluate(s=>document.body.innerText.includes(s),binding.secret),false);
     fs.unlinkSync(bindingPath);
     // 待兑换可见并可作废。

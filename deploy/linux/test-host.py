@@ -164,6 +164,54 @@ class Testing(unittest.TestCase):
             self.assertEqual(result["uuid"],uuid)
             self.assertEqual("legacy_uuid" in result, location.startswith(".local"))
 
+    def test_receiver_boundary(self):
+        host=object.__new__(agent.Host)
+        host.cfg=dict(share="off",uuid=uuid)
+        host.owner=SimpleNamespace(pw_uid=123)
+        host.addr=addr
+        host.build=1
+        host.receiver=None
+        self.assertIsNone(host.move_channel(uuid,"8:1"))
+        host.cfg["share"]="media"
+        account=SimpleNamespace(pw_name="test",pw_uid=os.getuid(),pw_gid=os.getgid())
+        host.account=Mock(return_value=account)
+        record=self.root/"binding"
+        boot.save(record,dict(uuid=uuid))
+        conf=self.root/"smb.conf"
+        views={s.public:("8:1",True),s.disk:("8:1",False)}
+        managed=Mock(wraps=conf)
+        managed.stat.return_value=SimpleNamespace(st_uid=0,st_mode=0o600)
+        with patch.multiple(s,record=record,conf=managed,check_volume=Mock(return_value=views)), \
+             patch.object(agent,"command",return_value=SimpleNamespace(returncode=0)), \
+             patch.object(agent.os,"chown"), patch.object(agent.subprocess,"Popen") as popen:
+            config=s.share_config(b"",addr,False)
+            conf.write_bytes(config.replace(b"    veto files = /.lpmove-keep/\n    delete veto files = no\n",b""))
+            self.assertFalse(s.existing_scope(addr))
+            with self.assertRaises(agent.Refused):
+                host.move_channel(uuid,"8:1")
+            popen.assert_not_called()
+            conf.write_bytes(config)
+            with host.move_channel(uuid,"8:1") as channel:
+                args=popen.call_args
+                self.assertEqual(args.args[0][-1],"move-receiver")
+                self.assertEqual(args.kwargs["user"],account.pw_uid)
+                self.assertEqual(args.kwargs["extra_groups"],[])
+                self.assertEqual(args.kwargs["env"]["LITEPLAY_MOVE_SHARE"],"media")
+                self.assertNotIn("LITEPLAY_FD",args.kwargs["env"])
+                self.assertNotIn(channel.fileno(),args.kwargs["pass_fds"])
+                self.assertEqual(len(args.kwargs["pass_fds"]),1)
+            host.receiver.poll.return_value=None
+            host.receiver.wait.side_effect=subprocess.TimeoutExpired("helper",12)
+            with self.assertRaises(agent.Refused):
+                host.stop_receiver()
+            host.receiver.kill.assert_not_called()
+            host.receiver.wait.side_effect=None
+            host.stop_receiver()
+            self.assertIsNone(host.receiver)
+            views[s.disk]=("8:1",True)
+            with self.assertRaises(agent.Refused):
+                host.move_channel(uuid,"8:1")
+
     def test_mount_cycle(self):
         cfg=dict(uid=1000,legacy="",uuid="",enabled=False,mode="full",share="off")
         boot.save(boot.STATE/"config.json",cfg)

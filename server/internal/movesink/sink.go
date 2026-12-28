@@ -75,6 +75,7 @@ type Sink struct {
 	quotaLimit int64
 	maxMbps    int
 	busyProbe  func() bool
+	mountProbe func() bool
 	// 后台校验/发布任务。
 	jobCtx    context.Context
 	jobCancel context.CancelFunc
@@ -103,7 +104,7 @@ func Open(cfg Config) (*Sink, error) {
 	if cfg.Scope == "" {
 		cfg.Scope = "."
 	}
-	if !filepath.IsLocal(cfg.Scope) && cfg.Scope != "." {
+	if !allowedScope(cfg.Scope) {
 		return nil, errors.New("授权范围不合法")
 	}
 	resolved, err := realPath(cfg.Root)
@@ -183,9 +184,12 @@ func (s *Sink) initialize(root *os.Root, writable bool) error {
 	if generation == "" {
 		generation = "1"
 	}
-	if old := get("volume_device"); old != "" && old != device {
+	if old := get("volume_device"); old != "" && (old != device || get("scope_path") != s.scopePath) {
 		// 同名挂载点换了盘：提升代次使旧授权与目录引用全部失效。
 		generation = bump(generation)
+		if _, err := tx.Exec("DELETE FROM move_enrollments WHERE consumed=0"); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`DELETE FROM move_dirs`); err != nil {
 			return err
 		}
@@ -213,6 +217,10 @@ func (s *Sink) initialize(root *os.Root, writable bool) error {
 	}
 	s.writable = writable && s.probeWritable()
 	if err := s.ensureStaging(); err != nil {
+		if errors.Is(err, ErrStaging) {
+			s.writable = false
+			return nil
+		}
 		return err
 	}
 	if err := s.recoverBatches(); err != nil {
@@ -224,17 +232,21 @@ func (s *Sink) initialize(root *os.Root, writable bool) error {
 // ensureStaging 确认暂存/保护区归属。用户已有同名目录不得被接管：
 // 缺少本实例标记时禁用写入，而不是覆盖或清空。
 func (s *Sink) ensureStaging() error {
-	marker := filepath.Join(s.rootPath, StagingName, "owner.json")
-	raw, err := os.ReadFile(marker)
+	marker := filepath.Join(StagingName, "owner.json")
+	info, err := s.root.Lstat(StagingName)
 	if err == nil {
-		var own struct {
-			Instance string `json:"instance"`
-			Volume   string `json:"volume"`
+		if !info.IsDir() {
+			return ErrStaging
 		}
-		if json.Unmarshal(raw, &own) == nil && own.Instance == s.meta("instance") && own.Volume == s.volumeID {
-			return nil
+		mi, err := s.root.Lstat(marker)
+		if err != nil || !mi.Mode().IsRegular() || mi.Size() > 1024 || s.nlink(marker) != 1 {
+			return ErrStaging
 		}
-		s.writable = false
+		raw, err := s.root.ReadFile(marker)
+		var own struct{ Instance, Volume string }
+		if err != nil || json.Unmarshal(raw, &own) != nil || own.Instance != s.meta("instance") || own.Volume != s.volumeID {
+			return ErrStaging
+		}
 		return nil
 	}
 	if !os.IsNotExist(err) {
@@ -243,11 +255,21 @@ func (s *Sink) ensureStaging() error {
 	if !s.writable {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Join(s.rootPath, StagingName), 0700); err != nil {
+	if err := s.root.Mkdir(StagingName, 0700); err != nil {
 		return err
 	}
-	data, _ := json.Marshal(map[string]string{"instance": s.meta("instance"), "volume": s.volumeID})
-	return os.WriteFile(marker, data, 0600)
+	f, err := s.root.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err = json.NewEncoder(f).Encode(map[string]string{"instance": s.meta("instance"), "volume": s.volumeID}); err != nil {
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		return err
+	}
+	return syncDir(filepath.Join(s.rootPath, StagingName))
 }
 
 func bump(generation string) string {
@@ -314,10 +336,10 @@ func (s *Sink) Epoch() string { return s.meta("epoch") }
 func (s *Sink) VolumeID() string { return s.volumeID }
 
 // ScopeID 返回授权根的目录引用。
-func (s *Sink) ScopeID() string { return s.scopeID }
+func (s *Sink) ScopeID() string { s.mu.Lock(); defer s.mu.Unlock(); return s.scopeID }
 
 // Writable 报告实测可写性。
-func (s *Sink) Writable() bool { return s.writable }
+func (s *Sink) Writable() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.writable }
 
 // issueDirTx 为相对路径签发或复用目录引用，绑定文件身份与代次。
 func (s *Sink) issueDirTx(tx *sql.Tx, path string) (string, error) {
@@ -387,7 +409,7 @@ func (s *Sink) resolveDir(dirID string) (string, error) {
 	if epoch != s.epoch {
 		return "", ErrDirChanged
 	}
-	if !strings.HasPrefix(path, s.scopePath) && s.scopePath != "." {
+	if !allowedScope(path) || (s.scopePath != "." && path != s.scopePath && !strings.HasPrefix(path, s.scopePath+"/")) {
 		return "", ErrDenied
 	}
 	current, err := s.dirIdentity(path)
@@ -421,7 +443,11 @@ func (s *Sink) ListDirs(deviceID, dirID, cursor string, limit int) (DirPage, err
 	if limit <= 0 || limit > moveproto.MaxDirPage {
 		limit = moveproto.MaxDirPage
 	}
-	path, err := s.resolveDir(dirID)
+	scope, err := s.deviceScope(deviceID)
+	if err != nil {
+		return page, err
+	}
+	path, err := s.deviceDir(deviceID, dirID)
 	if err != nil {
 		return page, err
 	}
@@ -450,7 +476,7 @@ func (s *Sink) ListDirs(deviceID, dirID, cursor string, limit int) (DirPage, err
 	names := []string{}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !entry.IsDir() || systemFolder(name) || name == StagingName {
+		if !entry.IsDir() || systemFolder(name) || strings.EqualFold(name, StagingName) {
 			continue
 		}
 		rel := filepath.Join(filepath.FromSlash(path), name)
@@ -476,7 +502,7 @@ func (s *Sink) ListDirs(deviceID, dirID, cursor string, limit int) (DirPage, err
 	}
 	defer tx.Rollback()
 	page = DirPage{DirID: dirID, Epoch: s.epoch, VolumeID: s.volumeID, Breadcrumb: []Crumb{}}
-	if path != s.scopePath {
+	if path != scope {
 		parent := filepath.Dir(path)
 		parentID, err := s.issueDirTx(tx, filepath.ToSlash(parent))
 		if err != nil {
@@ -491,14 +517,14 @@ func (s *Sink) ListDirs(deviceID, dirID, cursor string, limit int) (DirPage, err
 			return page, err
 		}
 		name := filepath.Base(filepath.FromSlash(rel))
-		if rel == s.scopePath {
+		if rel == scope {
 			name = s.volumeAlias
 			if name == "" {
 				name = "媒体盘"
 			}
 		}
 		page.Breadcrumb = append([]Crumb{{DirID: id, Name: name}}, page.Breadcrumb...)
-		if rel == s.scopePath || p == "." {
+		if rel == scope || p == "." {
 			break
 		}
 	}
@@ -551,7 +577,28 @@ func (s *Sink) Capabilities(deviceID string) (Capabilities, error) {
 	if err := s.checkDevice(deviceID); err != nil {
 		return c, err
 	}
-	return s.capabilitiesLocked(), nil
+	scope, err := s.deviceScope(deviceID)
+	if err != nil {
+		return c, err
+	}
+	c = s.capabilitiesLocked()
+	if scope != s.scopePath {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return c, err
+		}
+		defer tx.Rollback()
+		id, err := s.issueDirTx(tx, scope)
+		if err != nil {
+			return c, err
+		}
+		if err = tx.Commit(); err != nil {
+			return c, err
+		}
+		c.RootDirID = id
+		c.ScopeID = id
+	}
+	return c, nil
 }
 
 func (s *Sink) capabilitiesLocked() Capabilities {
@@ -580,13 +627,27 @@ func (s *Sink) Overview() Capabilities {
 
 // UpdateScope 收窄或调整授权范围。范围变化提升代次，使旧授权与
 // 目录引用失效；旧任务不得悄悄写进新范围。
-func (s *Sink) UpdateScope(scope string) error {
+func (s *Sink) UpdateScope(scope string) error { return s.ChangeScope(scope, nil) }
+func allowedScope(scope string) bool {
+	if !filepath.IsLocal(scope) || filepath.ToSlash(filepath.Clean(scope)) != filepath.ToSlash(scope) {
+		return false
+	}
+	for _, part := range strings.Split(filepath.ToSlash(scope), "/") {
+		if strings.EqualFold(part, StagingName) {
+			return false
+		}
+	}
+	return true
+}
+
+// 保存失败不提交目录和代次变化。重启时根据持久化范围重新核对代次。
+func (s *Sink) ChangeScope(scope string, persist func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if scope == "" {
 		scope = "."
 	}
-	if !filepath.IsLocal(scope) && scope != "." {
+	if !allowedScope(scope) {
 		return ErrDenied
 	}
 	scope = filepath.ToSlash(scope)
@@ -608,6 +669,9 @@ func (s *Sink) UpdateScope(scope string) error {
 		return err
 	}
 	g := bump(current)
+	if _, err := tx.Exec("DELETE FROM move_enrollments WHERE consumed=0"); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`INSERT INTO move_meta(key,value) VALUES('generation',?)
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, g); err != nil {
 		return err
@@ -619,11 +683,26 @@ func (s *Sink) UpdateScope(scope string) error {
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, scope); err != nil {
 		return err
 	}
-	s.scopePath = scope
 	id, err := s.issueDirTx(tx, scope)
 	if err != nil {
 		return err
 	}
+	if persist != nil {
+		if err := persist(); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		s.writable = false
+		return err
+	}
+	s.scopePath = scope
 	s.scopeID = id
-	return tx.Commit()
+	return nil
+}
+
+func (s *Sink) SetMountProbe(fn func() bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mountProbe = fn
 }

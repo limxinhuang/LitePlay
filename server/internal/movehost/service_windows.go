@@ -33,11 +33,20 @@ func InstallService(exePath, dataDir, ownerSID, account string, autoStart bool) 
 	if err != nil {
 		return fmt.Errorf("服务账户无法解析：%w", err)
 	}
+	m, err := mgr.Connect()
+	if err != nil {
+		return fmt.Errorf("无法连接服务控制管理器（需要管理员权限）：%w", err)
+	}
+	defer m.Disconnect()
+	if s, err := m.OpenService(ServiceName); err == nil {
+		s.Close()
+		return errors.New("服务已存在；请先 service-uninstall 再安装")
+	}
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return err
 	}
 	// 数据目录 DACL：服务身份+SYSTEM 完全控制；绑定用户只读发现。
-	sddl := "D:P(A;;GA;;;SY)(A;;GA;;;" + accountSID + ")(A;;GRGX;;;" + ownerSID + ")"
+	sddl := "D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GA;;;" + accountSID + ")(A;;GRGX;;;" + ownerSID + ")"
 	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return err
@@ -48,15 +57,6 @@ func InstallService(exePath, dataDir, ownerSID, account string, autoStart bool) 
 	rec := OwnerRecord{OwnerSID: ownerSID, Account: account, Installed: time.Now().UnixMilli()}
 	if err := SaveOwner(dataDir, rec); err != nil {
 		return err
-	}
-	m, err := mgr.Connect()
-	if err != nil {
-		return fmt.Errorf("无法连接服务控制管理器（需要管理员权限）：%w", err)
-	}
-	defer m.Disconnect()
-	if s, err := m.OpenService(ServiceName); err == nil {
-		s.Close()
-		return errors.New("服务已存在；请先 service-uninstall 再安装")
 	}
 	startType := uint32(mgr.StartManual)
 	if autoStart {
@@ -249,4 +249,20 @@ func setNamedSecurityInfo(path string, sd *windows.SECURITY_DESCRIPTOR) error {
 	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
 		nil, nil, dacl, nil)
+}
+
+// 仅共享发现文件。令牌、任务、账本均继承服务目录的私有 ACL。
+func grantDiscovery(path, sid string) error {
+	current, err := CurrentSID()
+	if err != nil {
+		return err
+	}
+	if !validSID(sid) {
+		return errors.New("无效发现账户")
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;" + current + ")(A;;GR;;;" + sid + ")")
+	if err != nil {
+		return err
+	}
+	return setNamedSecurityInfo(path, sd)
 }

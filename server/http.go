@@ -168,12 +168,18 @@ func (s *server) openVideo(w http.ResponseWriter, id string) (*os.File, item) {
 	return f, v
 }
 
+func (s *server) playing() bool {
+	return s.streams.Load() > 0 || time.Now().Unix()-s.lastPlay.Load() < 5
+}
+
 func (s *server) stream(w http.ResponseWriter, r *http.Request, id string) {
 	f, v := s.openVideo(w, id)
 	if f == nil {
 		return
 	}
 	defer f.Close()
+	s.streams.Add(1)
+	defer func() { s.lastPlay.Store(time.Now().Unix()); s.streams.Add(-1) }()
 	w.Header().Set("Content-Type", mediaType(v.Name))
 	// The library issues a fresh ID when file identity, mtime or size changes.
 	w.Header().Set("ETag", `"`+v.ID+`"`)

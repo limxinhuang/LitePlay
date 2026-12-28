@@ -170,6 +170,8 @@ def share_config(original, addr, scope=None):
     hosts deny = ALL
     follow symlinks = no
     wide links = no
+    veto files = /.lpmove-keep/
+    delete veto files = no
     create mask = 0640
     force create mode = 0640
     directory mask = 02750
@@ -339,7 +341,10 @@ def existing_scope(addr):
         abort("无法核对原 Samba 配置。")
     original = conf.read_bytes()
     for scope in (False, True):
-        if share_config(original,addr,scope) == original:
+        expected = share_config(original,addr,scope)
+        # 兼容上一版托管共享。旧配置只准播放；管理员显式重新应用后才允许搬移。
+        legacy = expected.replace(b"    veto files = /.lpmove-keep/\n    delete veto files = no\n", b"", 1)
+        if original in (expected, legacy):
             return scope
     abort("原共享配置或家庭网段已变化。请用 bash ~/liteplay.sh setup 重新选择共享范围。")
 

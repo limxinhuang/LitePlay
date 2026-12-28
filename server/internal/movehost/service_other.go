@@ -19,3 +19,5 @@ func ServiceStatus() (string, error) { return "", errWindowsOnly }
 func RunService(r *Runner) error { return errWindowsOnly }
 
 func IsWindowsService() bool { return false }
+
+func grantDiscovery(path, sid string) error { return errWindowsOnly }

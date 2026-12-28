@@ -293,3 +293,25 @@ func TestRunnerStop(t *testing.T) {
 		t.Fatal("停止后不应再接受连接")
 	}
 }
+
+func TestStopBeforeFirstMessage(t *testing.T) {
+	sid, err := CurrentSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	p, err := ListenPipe(dir, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); p.Accept() }()
+	h := dialPipe(t, PipeName(dir))
+	defer windows.CloseHandle(h)
+	p.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("空闲连接阻塞退出")
+	}
+}

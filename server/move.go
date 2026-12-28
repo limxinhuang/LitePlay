@@ -42,6 +42,8 @@ func (m moveSettings) valid() bool {
 // moveService 持有接收助手与策略。网络层先验证令牌、作用域与长度，
 // 助手再独立复核卷、目录、归属与代次。搬移不进入播放计数与流锁。
 type moveService struct {
+	bridge    *moveBridge
+	public    *moveproto.Binding
 	mu        sync.Mutex
 	sink      *movesink.Sink
 	settings  moveSettings
@@ -51,42 +53,49 @@ type moveService struct {
 }
 
 func newMoveService(root, dataDir, volumeID, alias, relayDir string) (*moveService, error) {
-	sink, err := movesink.Open(movesink.Config{
-		Root: root, DataDir: dataDir, VolumeID: volumeID, VolumeAlias: alias,
-		Scope: ".", Writable: true,
-	})
+	m := &moveService{dir: dataDir, relayDir: relayDir, settings: moveSettings{MaxMbps: 5, PlaybackPriority: true}}
+	raw, err := os.ReadFile(filepath.Join(dataDir, "move.json"))
+	if err == nil {
+		if json.Unmarshal(raw, &m.settings) != nil || !m.settings.valid() {
+			return nil, errors.New("搬移设置损坏，拒绝启动")
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	sink, err := movesink.Open(movesink.Config{Root: root, DataDir: dataDir, VolumeID: volumeID, VolumeAlias: alias, Scope: m.settings.Scope, Writable: true})
 	if err != nil {
 		return nil, err
 	}
-	m := &moveService{sink: sink, dir: dataDir, relayDir: relayDir,
-		settings: moveSettings{MaxMbps: 5, PlaybackPriority: true}}
-	raw, _ := os.ReadFile(filepath.Join(dataDir, "move.json"))
-	if json.Unmarshal(raw, &m.settings) == nil && m.settings.valid() {
-		if m.settings.Scope != "" && m.settings.Scope != "." {
-			if err := sink.UpdateScope(m.settings.Scope); err != nil {
-				sink.Close()
-				return nil, err
-			}
-		}
-	} else {
-		m.settings = moveSettings{MaxMbps: 5, PlaybackPriority: true}
-	}
-	sink.SetPolicy(m.settings.QuotaGB*1000000000, m.settings.MaxMbps, nil)
+	m.sink = sink
+	m.applyPolicy()
 	return m, nil
 }
 
-func (m *moveService) close() { m.sink.Close() }
+func (m *moveService) close() {
+	if m.bridge != nil {
+		m.bridge.close()
+		return
+	}
+	m.sink.Close()
+}
 
 // SetBusyProbe 接入播放优先探针（活跃流与最近读取窗口）。
 func (m *moveService) SetBusyProbe(fn func() bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.busyProbe = fn
-	m.sink.SetPolicy(m.settings.QuotaGB*1000000000, m.settings.MaxMbps, fn)
+	m.applyPolicy()
 }
 
-func (m *moveService) saveSettings() error {
-	return putPrivate(filepath.Join(m.dir, "move.json"), m.settings)
+func (m *moveService) applyPolicy() {
+	if m.sink == nil {
+		return
+	}
+	probe := m.busyProbe
+	if !m.settings.PlaybackPriority {
+		probe = nil
+	}
+	m.sink.SetPolicy(m.settings.QuotaGB*1000000000, m.settings.MaxMbps, probe)
 }
 
 // moveAuth 从专用 Authorization 头反查搬移设备。播放令牌、管理 Cookie
@@ -124,6 +133,10 @@ func (a *access) serveMove(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if a.move == nil {
 		fail(w, 404)
+		return
+	}
+	if a.move.bridge != nil {
+		a.move.forward(w, r, "", adminMoveRequest{})
 		return
 	}
 	path := strings.TrimPrefix(r.URL.Path, moveproto.Root)
@@ -512,6 +525,10 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 		return
 	}
 	m := a.move
+	if m.bridge != nil {
+		m.forward(w, r, op, req)
+		return
+	}
 	switch op {
 	case "move-status":
 		m.mu.Lock()
@@ -558,20 +575,26 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 			fail(w, 400)
 			return
 		}
-		if req.Scope != "" && req.Scope != m.settings.Scope {
-			if err := m.sink.UpdateScope(req.Scope); err != nil {
-				fail(w, 400)
-				return
-			}
+		if req.Scope != "" {
 			next.Scope = req.Scope
 		}
 		next.ConfigVersion++
-		if m.saveSettings() != nil {
+		save := func() error { return putPrivate(filepath.Join(m.dir, "move.json"), next) }
+		if next.Scope != m.settings.Scope {
+			if err := m.sink.ChangeScope(next.Scope, save); err != nil {
+				if errors.Is(err, movesink.ErrDenied) || errors.Is(err, movesink.ErrDirChanged) {
+					fail(w, 400)
+				} else {
+					fail(w, 500)
+				}
+				return
+			}
+		} else if err := save(); err != nil {
 			fail(w, 500)
 			return
 		}
 		m.settings = next
-		m.sink.SetPolicy(next.QuotaGB*1000000000, next.MaxMbps, m.busyProbe)
+		m.applyPolicy()
 		reply(w, 200, map[string]any{"settings": next})
 	case "move-enroll":
 		binding := m.relayBinding()
@@ -660,6 +683,11 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 // relayBinding 读取当前中转绑定与家庭端点证书，构造绑定文件骨架。
 // 只含公开材料；一次性秘密在签发时填入。
 func (m *moveService) relayBinding() *moveproto.Binding {
+	if m.public != nil {
+		public := *m.public
+		public.Instance = m.sink.Instance()
+		return &public
+	}
 	if m.relayDir == "" {
 		return nil
 	}
@@ -679,8 +707,12 @@ func (m *moveService) relayBinding() *moveproto.Binding {
 	if json.Unmarshal(idRaw, &id) != nil || len(id.DER) == 0 {
 		return nil
 	}
+	instance := ""
+	if m.sink != nil {
+		instance = m.sink.Instance()
+	}
 	return &moveproto.Binding{
-		Protocol: moveproto.Version, Instance: m.sink.Instance(),
+		Protocol: moveproto.Version, Instance: instance,
 		RelayHost: cfg.Link.IP, RelayPort: 7099,
 		Certificate: base64.StdEncoding.EncodeToString(id.DER),
 		Fingerprint: moveproto.Fingerprint(id.DER),

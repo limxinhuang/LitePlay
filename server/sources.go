@@ -44,7 +44,7 @@ func groupedScope(paths []string) (*libraryScope, error) {
 }
 
 func (scope *libraryScope) allows(path string, folder bool) bool {
-	if !filepath.IsLocal(path) {
+	if !filepath.IsLocal(path) || privateMovePath(path) {
 		return false
 	}
 	if scope.whole {

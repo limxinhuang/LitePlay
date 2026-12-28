@@ -87,7 +87,7 @@ func (s *Sink) gate(batchID string) (batchRow, error) {
 	if err := s.checkDevice(b.DeviceID); err != nil {
 		return b, err
 	}
-	if _, err := s.resolveDir(b.DirID); err != nil {
+	if _, err := s.deviceDir(b.DeviceID, b.DirID); err != nil {
 		return b, err
 	}
 	return b, nil
@@ -175,6 +175,17 @@ func (s *Sink) hashFileCtx(ctx context.Context, rel, opID string, progress *int6
 	for {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
+		}
+		s.mu.Lock()
+		probe := s.busyProbe
+		s.mu.Unlock()
+		if probe != nil && probe() {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(250 * time.Millisecond):
+				continue
+			}
 		}
 		if s.readDelay > 0 {
 			time.Sleep(s.readDelay)
@@ -311,7 +322,11 @@ func (s *Sink) runPublish(opID, batchID string) {
 		}
 		stagingAbs := filepath.Join(s.rootPath, filepath.FromSlash(f.staging))
 		targetAbs := filepath.Join(s.rootPath, filepath.FromSlash(targetRel))
-		if err := renameNoReplace(stagingAbs, targetAbs); err != nil {
+		if _, err := s.gate(batchID); err != nil || s.jobCtx.Err() != nil {
+			fail("挂载或任务状态已变化")
+			return
+		}
+		if err := s.publishFile(b, f.staging, f.name); err != nil {
 			if os.IsExist(err) {
 				s.mu.Lock()
 				_, _ = s.db.Exec(`UPDATE move_files SET state=?, error=? WHERE batch_id=? AND file_id=?`,

@@ -1,6 +1,7 @@
 package movehost
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -778,5 +779,14 @@ func TestHostEventsGap(t *testing.T) {
 	}
 	if resp.Events[0].Kind != "gap" {
 		t.Fatalf("过旧 since 应先返回 gap：%+v", resp.Events[0])
+	}
+}
+
+func TestTokenFailureDeniesJob(t *testing.T) {
+	h := &Host{Mode: "service", ctx: context.Background()}
+	for _, caller := range []Caller{{}, {JobImpersonate: func() (func(func() error) error, func(), error) { return nil, nil, context.Canceled }}} {
+		if j := h.newJobLocked(&movesource.Task{}, "cleanup", caller, 0, 0); j != nil {
+			t.Fatal("身份复制失败后仍可执行")
+		}
 	}
 }
