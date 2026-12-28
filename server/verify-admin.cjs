@@ -6,8 +6,9 @@ const path = require('node:path');
 async function run() {
   const url = process.env.LITEPLAY_TEST_SERVER;
   assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
+  // httptest 随机端口可能落在 Chrome 不安全端口名单（如 6666），显式放行本测试端口。
   const browser = process.env.LITEPLAY_ADMIN_WEBKIT === '1'
-    ? await webkit.launch() : await chromium.launch({channel:'chrome'});
+    ? await webkit.launch() : await chromium.launch({channel:'chrome',args:['--explicitly-allowed-ports='+new URL(url).port]});
   try {
     const page = await browser.newPage({viewport:{width:1400,height:930}});
     const errors = [];

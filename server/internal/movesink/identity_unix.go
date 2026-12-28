@@ -50,3 +50,29 @@ func freeSpace(path string) (int64, error) {
 	}
 	return int64(stat.Bavail) * int64(stat.Bsize), nil
 }
+
+// volumeSpace 返回可用与总容量（字节）。
+func volumeSpace(path string) (int64, int64, error) {
+	var stat unix.Statfs_t
+	if err := unix.Statfs(path, &stat); err != nil {
+		return 0, 0, err
+	}
+	return int64(stat.Bavail) * int64(stat.Bsize), int64(stat.Blocks) * int64(stat.Bsize), nil
+}
+
+// renameNoReplace 与 syncDir 按平台实现：Linux 用 renameat2(RENAME_NOREPLACE)，
+// macOS 用 renamex_np(RENAME_EXCL)。内核不支持时直接报错，
+// 绝不回退到“先检查后覆盖”的竞态实现。
+
+// nlinkOf 返回硬链接数。错误时返回 0（调用方按异常处理）。
+func nlinkOf(root *os.Root, rel string) int64 {
+	li, err := root.Lstat(filepath.FromSlash(rel))
+	if err != nil {
+		return 0
+	}
+	stat, ok := li.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0
+	}
+	return int64(stat.Nlink)
+}

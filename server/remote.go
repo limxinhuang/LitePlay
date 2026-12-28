@@ -315,6 +315,24 @@ func (a *access) runRemote(ctx context.Context, dir, lan string, cfg remoteConfi
 	meter.month()
 	meter.state.Local = false
 	meter.state.Online = false
+	// 播放优先：搬移在下一块开始前检查活跃流与最近读取窗口。
+	if a.move != nil {
+		a.move.SetBusyProbe(func() bool {
+			meter.Lock()
+			defer meter.Unlock()
+			if meter.stream != nil {
+				return true
+			}
+			now := time.Now().Unix()
+			for _, b := range meter.requests {
+				if age := now - b.second; age >= 0 && age < 5 && b.requests > 0 {
+					return true
+				}
+			}
+			return false
+		})
+		defer a.move.SetBusyProbe(nil)
+	}
 	localAddr := net.JoinHostPort(lan, "7099")
 	local, err := net.Listen("tcp4", localAddr)
 	if err == nil {

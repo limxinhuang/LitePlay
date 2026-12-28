@@ -4,7 +4,7 @@ const path=require('node:path');
 async function run(){
   const url=process.env.LITEPLAY_TEST_SERVER;
   assert.match(url,/^https:\/\/127\.0\.0\.1:\d+$/);
-  const browser=await chromium.launch({channel:'chrome'});
+  const browser=await chromium.launch({channel:'chrome',args:['--explicitly-allowed-ports='+new URL(url).port]});
   try{
     const page=await browser.newPage({ignoreHTTPSErrors:true,viewport:{width:1280,height:900}});
     const errors=[];

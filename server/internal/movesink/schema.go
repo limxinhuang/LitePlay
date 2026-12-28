@@ -42,6 +42,85 @@ CREATE TABLE IF NOT EXISTS move_dirs (
  created INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS move_dirs_path ON move_dirs(path, epoch);
+CREATE TABLE IF NOT EXISTS move_batches (
+ id TEXT PRIMARY KEY NOT NULL,
+ device_id TEXT NOT NULL,
+ generation INTEGER NOT NULL,
+ volume_id TEXT NOT NULL,
+ dir_id TEXT NOT NULL,
+ dir_path TEXT NOT NULL,
+ dir_identity TEXT NOT NULL,
+ epoch TEXT NOT NULL,
+ manifest BLOB NOT NULL,
+ digest TEXT NOT NULL,
+ mode TEXT NOT NULL DEFAULT 'copy',
+ state TEXT NOT NULL,
+ revision INTEGER NOT NULL DEFAULT 1,
+ reserved INTEGER NOT NULL DEFAULT 0,
+ cancel_intent INTEGER NOT NULL DEFAULT 0,
+ pause_user INTEGER NOT NULL DEFAULT 0,
+ error TEXT NOT NULL DEFAULT '',
+ created INTEGER NOT NULL,
+ updated INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS move_files (
+ batch_id TEXT NOT NULL,
+ file_id TEXT NOT NULL,
+ name TEXT NOT NULL,
+ size INTEGER NOT NULL,
+ sha256 TEXT NOT NULL,
+ ord INTEGER NOT NULL,
+ durable INTEGER NOT NULL DEFAULT 0,
+ state TEXT NOT NULL DEFAULT 'pending',
+ staging TEXT NOT NULL DEFAULT '',
+ final_identity TEXT NOT NULL DEFAULT '',
+ protect TEXT NOT NULL DEFAULT '',
+ publish_intent INTEGER NOT NULL DEFAULT 0,
+ error TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY (batch_id, file_id)
+);
+CREATE TABLE IF NOT EXISTS move_chunks (
+ batch_id TEXT NOT NULL,
+ file_id TEXT NOT NULL,
+ offset INTEGER NOT NULL,
+ length INTEGER NOT NULL,
+ digest TEXT NOT NULL,
+ PRIMARY KEY (batch_id, file_id, offset)
+);
+CREATE TABLE IF NOT EXISTS move_preflight (
+ id TEXT PRIMARY KEY NOT NULL,
+ device_id TEXT NOT NULL,
+ dir_id TEXT NOT NULL,
+ digest TEXT NOT NULL,
+ expires INTEGER NOT NULL,
+ estimate INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS move_quota (
+ month TEXT PRIMARY KEY NOT NULL,
+ used INTEGER NOT NULL DEFAULT 0,
+ reserved INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS move_receipts (
+ id TEXT PRIMARY KEY NOT NULL,
+ batch_id TEXT NOT NULL,
+ digest TEXT NOT NULL,
+ challenge TEXT NOT NULL,
+ commit_version INTEGER NOT NULL,
+ body BLOB NOT NULL,
+ expires INTEGER NOT NULL,
+ created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS move_ops (
+ id TEXT PRIMARY KEY NOT NULL,
+ batch_id TEXT NOT NULL,
+ kind TEXT NOT NULL,
+ state TEXT NOT NULL,
+ progress INTEGER NOT NULL DEFAULT 0,
+ total INTEGER NOT NULL DEFAULT 0,
+ error TEXT NOT NULL DEFAULT '',
+ created INTEGER NOT NULL,
+ updated INTEGER NOT NULL
+);
 `
 
 // openMoveDB 沿用播放侧的持久化策略：立即事务、忙等待、单连接、

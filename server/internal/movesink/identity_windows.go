@@ -5,6 +5,7 @@ package movesink
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/sys/windows"
@@ -65,13 +66,50 @@ func sameDevice(a, b os.FileInfo) bool {
 }
 
 func freeSpace(path string) (int64, error) {
+	free, _, err := volumeSpace(path)
+	return free, err
+}
+
+// volumeSpace 返回可用与总容量（字节）。
+func volumeSpace(path string) (int64, int64, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	var freeAvailable, total, totalFree uint64
 	if err := windows.GetDiskFreeSpaceEx(p, &freeAvailable, &total, &totalFree); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return int64(freeAvailable), nil
+	return int64(freeAvailable), int64(total), nil
+}
+
+// renameNoReplace 用 MoveFileExW flags=0：目标存在即失败，不覆盖。
+func renameNoReplace(oldPath, newPath string) error {
+	from, err := windows.UTF16PtrFromString(oldPath)
+	if err != nil {
+		return err
+	}
+	to, err := windows.UTF16PtrFromString(newPath)
+	if err != nil {
+		return err
+	}
+	return windows.MoveFileEx(from, to, 0)
+}
+
+// syncDir 在 Windows 上为空操作：NTFS 元数据日志保证目录项持久化，
+// 目录句柄不支持 FlushFileBuffers（返回 ACCESS_DENIED）。Linux 侧用 fsync。
+func syncDir(path string) error { return nil }
+
+// nlinkOf 通过句柄读取硬链接数。错误时返回 0。
+func nlinkOf(root *os.Root, rel string) int64 {
+	f, err := root.Open(filepath.FromSlash(rel))
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil {
+		return 0
+	}
+	return int64(info.NumberOfLinks)
 }

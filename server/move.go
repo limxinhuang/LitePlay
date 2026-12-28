@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,11 +42,12 @@ func (m moveSettings) valid() bool {
 // moveService 持有接收助手与策略。网络层先验证令牌、作用域与长度，
 // 助手再独立复核卷、目录、归属与代次。搬移不进入播放计数与流锁。
 type moveService struct {
-	mu       sync.Mutex
-	sink     *movesink.Sink
-	settings moveSettings
-	dir      string // 数据目录（move.json 与 move.sqlite）
-	relayDir string // remote.json / remote-key.json 所在目录
+	mu        sync.Mutex
+	sink      *movesink.Sink
+	settings  moveSettings
+	dir       string // 数据目录（move.json 与 move.sqlite）
+	relayDir  string // remote.json / remote-key.json 所在目录
+	busyProbe func() bool
 }
 
 func newMoveService(root, dataDir, volumeID, alias, relayDir string) (*moveService, error) {
@@ -69,10 +71,19 @@ func newMoveService(root, dataDir, volumeID, alias, relayDir string) (*moveServi
 	} else {
 		m.settings = moveSettings{MaxMbps: 5, PlaybackPriority: true}
 	}
+	sink.SetPolicy(m.settings.QuotaGB*1000000000, m.settings.MaxMbps, nil)
 	return m, nil
 }
 
 func (m *moveService) close() { m.sink.Close() }
+
+// SetBusyProbe 接入播放优先探针（活跃流与最近读取窗口）。
+func (m *moveService) SetBusyProbe(fn func() bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.busyProbe = fn
+	m.sink.SetPolicy(m.settings.QuotaGB*1000000000, m.settings.MaxMbps, fn)
+}
 
 func (m *moveService) saveSettings() error {
 	return putPrivate(filepath.Join(m.dir, "move.json"), m.settings)
@@ -136,6 +147,26 @@ func (a *access) serveMove(w http.ResponseWriter, r *http.Request) {
 		m.control(w, r, m.capabilities)
 	case path == "/dirs" && r.Method == "POST":
 		m.control(w, r, m.dirs)
+	case path == "/preflight" && r.Method == "POST":
+		m.control(w, r, m.preflight)
+	case path == "/batches" && r.Method == "POST":
+		m.control(w, r, m.batches)
+	case path == "/status" && r.Method == "POST":
+		m.control(w, r, m.batchStatus)
+	case path == "/seal" && r.Method == "POST":
+		m.control(w, r, m.seal)
+	case path == "/publish" && r.Method == "POST":
+		m.control(w, r, m.publish)
+	case path == "/receipt" && r.Method == "POST":
+		m.control(w, r, m.receipt)
+	case path == "/pause" && r.Method == "POST":
+		m.control(w, r, m.pause)
+	case path == "/resume" && r.Method == "POST":
+		m.control(w, r, m.resume)
+	case path == "/cancel" && r.Method == "POST":
+		m.control(w, r, m.cancel)
+	case path == "/chunk" && r.Method == "PUT":
+		m.chunk(w, r)
 	default:
 		fail(w, 404)
 	}
@@ -159,11 +190,21 @@ func (m *moveService) control(w http.ResponseWriter, r *http.Request, op func(ht
 
 // moveControl 是控制请求的公共字段。业务字段按操作附加。
 type moveControl struct {
-	Protocol  int    `json:"protocol"`
-	RequestID string `json:"requestId"`
-	DirID     string `json:"dirId,omitempty"`
-	Cursor    string `json:"cursor,omitempty"`
-	PageSize  int    `json:"pageSize,omitempty"`
+	Protocol    int                      `json:"protocol"`
+	RequestID   string                   `json:"requestId"`
+	DirID       string                   `json:"dirId,omitempty"`
+	Cursor      string                   `json:"cursor,omitempty"`
+	PageSize    int                      `json:"pageSize,omitempty"`
+	BatchID     string                   `json:"batchId,omitempty"`
+	FileID      string                   `json:"fileId,omitempty"`
+	Digest      string                   `json:"digest,omitempty"`
+	PreflightID string                   `json:"preflightId,omitempty"`
+	Challenge   string                   `json:"challenge,omitempty"`
+	Manifest    string                   `json:"manifest,omitempty"` // 冻结清单规范字节的 base64
+	Revision    int64                    `json:"revision,omitempty"`
+	Size        int64                    `json:"size,omitempty"`
+	SHA256      string                   `json:"sha256,omitempty"`
+	Files       []moveproto.ManifestFile `json:"files,omitempty"`
 }
 
 func (m *moveService) capabilities(w http.ResponseWriter, r *http.Request, device movesink.Device, c moveControl) {
@@ -191,6 +232,194 @@ func (m *moveService) dirs(w http.ResponseWriter, r *http.Request, device movesi
 	default:
 		moveFail(w, c.RequestID, 403, moveproto.Denied, 0)
 	}
+}
+
+// moveMapErr 把助手错误映射为协议状态与错误码。消息只用安全说明。
+func moveMapErr(err error) (int, moveproto.Code, int64) {
+	switch {
+	case errors.Is(err, movesink.ErrInvalid):
+		return 400, moveproto.Invalid, 0
+	case errors.Is(err, movesink.ErrQuota):
+		return 403, moveproto.Quota, 60000
+	case errors.Is(err, movesink.ErrNoSpace):
+		return 507, moveproto.NoSpace, 0
+	case errors.Is(err, movesink.ErrNameConflict):
+		return 409, moveproto.NameConflict, 0
+	case errors.Is(err, movesink.ErrManifest):
+		return 409, moveproto.ManifestConflict, 0
+	case errors.Is(err, movesink.ErrOffset):
+		return 409, moveproto.OffsetConflict, 0
+	case errors.Is(err, movesink.ErrHash):
+		return 409, moveproto.HashMismatch, 0
+	case errors.Is(err, movesink.ErrSync):
+		return 500, moveproto.SyncFailed, 0
+	case errors.Is(err, movesink.ErrPlayback):
+		return 429, moveproto.PlaybackBusy, 2000
+	case errors.Is(err, movesink.ErrNotFound):
+		return 404, moveproto.Invalid, 0
+	case errors.Is(err, movesink.ErrState):
+		return 409, moveproto.Busy, 1000
+	case errors.Is(err, movesink.ErrStaging):
+		return 403, moveproto.Denied, 0
+	case errors.Is(err, movesink.ErrOffline):
+		return 503, moveproto.Offline, 5000
+	case errors.Is(err, movesink.ErrVolumeChanged):
+		return 409, moveproto.VolumeChanged, 0
+	case errors.Is(err, movesink.ErrDirChanged):
+		return 409, moveproto.DirChanged, 0
+	case errors.Is(err, movesink.Revoked):
+		return 401, moveproto.Revoked, 0
+	case errors.Is(err, movesink.Expired):
+		return 401, moveproto.AuthExpired, 0
+	case errors.Is(err, movesink.ErrDenied):
+		return 403, moveproto.Denied, 0
+	default:
+		return 500, moveproto.Retryable, 2000
+	}
+}
+
+func moveOpFail(w http.ResponseWriter, requestID string, err error) {
+	status, code, retry := moveMapErr(err)
+	moveFail(w, requestID, status, code, retry)
+}
+
+func (m *moveService) preflight(w http.ResponseWriter, r *http.Request, device movesink.Device, c moveControl) {
+	p, err := m.sink.Preflight(device.ID, c.DirID, c.Files)
+	if err != nil {
+		// 冲突/空间/额度也返回预检结果供界面解释。
+		if p.PreflightID != "" || len(p.Conflicts) > 0 {
+			status, code, retry := moveMapErr(err)
+			reply(w, status, map[string]any{"requestId": c.RequestID, "code": code,
+				"message": code.SafeMessage(), "retryAfterMs": retry, "preflight": p})
+			return
+		}
+		moveOpFail(w, c.RequestID, err)
+		return
+	}
+	reply(w, 200, map[string]any{"requestId": c.RequestID, "code": moveproto.OK, "preflight": p})
+}
+
+func (m *moveService) batches(w http.ResponseWriter, r *http.Request, device movesink.Device, c moveControl) {
+	raw, err := base64.StdEncoding.DecodeString(c.Manifest)
+	if err != nil {
+		moveFail(w, c.RequestID, 400, moveproto.Invalid, 0)
+		return
+	}
+	st, err := m.sink.CreateBatch(device.ID, c.DirID, raw, c.Digest, c.PreflightID)
+	if err != nil {
+		moveOpFail(w, c.RequestID, err)
+		return
+	}
+	reply(w, 200, map[string]any{"requestId": c.RequestID, "code": moveproto.OK, "status": st})
+}
+
+func (m *moveService) batchStatus(w http.ResponseWriter, r *http.Request, device movesink.Device, c moveControl) {
+	st, err := m.sink.Status(device.ID, c.BatchID)
+	if err != nil {
+		moveOpFail(w, c.RequestID, err)
+		return
+	}
+	reply(w, 200, map[string]any{"requestId": c.RequestID, "code": moveproto.OK, "status": st})
+}
+
+func (m *moveService) seal(w http.ResponseWriter, r *http.Request, device movesink.Device, c moveControl) {
+	st, err := m.sink.Seal(device.ID, c.BatchID, c.FileID, c.Size, c.SHA256)
+	if err != nil {
+		moveOpFail(w, c.RequestID, err)
+		return
+	}
+	reply(w, 200, map[string]any{"requestId": c.RequestID, "code": moveproto.OK, "status": st})
+}
+
+func (m *moveService) publish(w http.ResponseWriter, r *http.Request, device movesink.Device, c moveControl) {
+	opID, err := m.sink.Publish(device.ID, c.BatchID, c.Digest, c.Revision)
+	if err != nil {
+		moveOpFail(w, c.RequestID, err)
+		return
+	}
+	reply(w, 200, map[string]any{"requestId": c.RequestID, "code": moveproto.OK, "opId": opID})
+}
+
+func (m *moveService) receipt(w http.ResponseWriter, r *http.Request, device movesink.Device, c moveControl) {
+	rec, err := m.sink.Receipt(device.ID, c.BatchID, c.Digest, c.Challenge)
+	if err != nil {
+		moveOpFail(w, c.RequestID, err)
+		return
+	}
+	reply(w, 200, map[string]any{"requestId": c.RequestID, "code": moveproto.OK, "receipt": rec})
+}
+
+func (m *moveService) pause(w http.ResponseWriter, r *http.Request, device movesink.Device, c moveControl) {
+	m.transition(w, device, c, "pause")
+}
+func (m *moveService) resume(w http.ResponseWriter, r *http.Request, device movesink.Device, c moveControl) {
+	m.transition(w, device, c, "resume")
+}
+func (m *moveService) cancel(w http.ResponseWriter, r *http.Request, device movesink.Device, c moveControl) {
+	m.transition(w, device, c, "cancel")
+}
+
+func (m *moveService) transition(w http.ResponseWriter, device movesink.Device, c moveControl, action string) {
+	var st moveproto.BatchStatus
+	var err error
+	switch action {
+	case "pause":
+		st, err = m.sink.Pause(device.ID, c.BatchID, c.Revision)
+	case "resume":
+		st, err = m.sink.Resume(device.ID, c.BatchID, c.Revision)
+	default:
+		st, err = m.sink.Cancel(device.ID, c.BatchID, c.Revision)
+	}
+	if err != nil {
+		moveOpFail(w, c.RequestID, err)
+		return
+	}
+	reply(w, 200, map[string]any{"requestId": c.RequestID, "code": moveproto.OK, "status": st})
+}
+
+// chunk 接收原始二进制分块。元数据在固定头中，正文禁止压缩与多段封装。
+func (m *moveService) chunk(w http.ResponseWriter, r *http.Request) {
+	device, status, code := m.authenticate(r)
+	if status != 0 {
+		moveFail(w, "", status, code, 0)
+		return
+	}
+	if len(r.TransferEncoding) > 0 || r.Header.Get("Content-Encoding") != "" {
+		moveFail(w, "", 400, moveproto.Invalid, 0)
+		return
+	}
+	one := func(name string) (string, bool) {
+		v := r.Header.Values(name)
+		if len(v) != 1 || v[0] == "" {
+			return "", false
+		}
+		return v[0], true
+	}
+	batch, ok1 := one(moveproto.HeaderBatch)
+	file, ok2 := one(moveproto.HeaderFile)
+	epoch, ok3 := one(moveproto.HeaderEpoch)
+	offsetStr, ok4 := one(moveproto.HeaderOffset)
+	lengthStr, ok5 := one(moveproto.HeaderLength)
+	digest, ok6 := one(moveproto.HeaderSHA256)
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 {
+		moveFail(w, "", 400, moveproto.Invalid, 0)
+		return
+	}
+	offset, err1 := strconv.ParseInt(offsetStr, 10, 64)
+	length, err2 := strconv.ParseInt(lengthStr, 10, 64)
+	if err1 != nil || err2 != nil || offset < 0 || length <= 0 || length > moveproto.MaxChunk || r.ContentLength != length {
+		moveFail(w, "", 400, moveproto.Invalid, 0)
+		return
+	}
+	h := movesink.ChunkHeader{BatchID: batch, FileID: file, Epoch: epoch, Offset: offset, Length: length, SHA256: digest}
+	body := http.MaxBytesReader(w, r.Body, length+1)
+	res, err := m.sink.Chunk(device.ID, h, body)
+	if err != nil {
+		moveOpFail(w, "", err)
+		return
+	}
+	reply(w, 200, map[string]any{"code": moveproto.OK,
+		"durableOffset": res.DurableOffset, "digest": res.Digest, "replay": res.Replay})
 }
 
 // enrollRequest 是兑换请求。一次性秘密与长期凭据摘要都在体中，
@@ -253,6 +482,7 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 		devices, _ := m.sink.Devices()
 		enrollments, _ := m.sink.Enrollments()
 		overview := m.sink.Overview()
+		month, used, reserved, limit := m.sink.QuotaOverview()
 		reply(w, 200, map[string]any{
 			"enabled": settings.Enabled, "settings": settings,
 			"instance": m.sink.Instance(), "volumeId": m.sink.VolumeID(),
@@ -260,6 +490,7 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 			"writable": m.sink.Writable(), "freeBytes": overview.FreeBytes,
 			"devices": devices, "enrollments": enrollments,
 			"relayBound": m.relayBinding() != nil,
+			"quota":      map[string]any{"month": month, "used": used, "reserved": reserved, "limit": limit},
 		})
 	case "move-settings":
 		m.mu.Lock()
@@ -298,6 +529,7 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 			return
 		}
 		m.settings = next
+		m.sink.SetPolicy(next.QuotaGB*1000000000, next.MaxMbps, m.busyProbe)
 		reply(w, 200, map[string]any{"settings": next})
 	case "move-enroll":
 		binding := m.relayBinding()
@@ -336,6 +568,18 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 			}
 		} else {
 			fail(w, 400)
+			return
+		}
+		w.WriteHeader(204)
+	case "move-maintenance":
+		// 仅允许核对与清理明确归属的未提交暂存；不能传任意文件路径。
+		if req.Action != "cleanup-staging" || req.Batch == "" {
+			fail(w, 400)
+			return
+		}
+		if err := m.sink.CleanupStaging(req.Batch); err != nil {
+			status, _, _ := moveMapErr(err)
+			fail(w, status)
 			return
 		}
 		w.WriteHeader(204)
@@ -380,6 +624,8 @@ type adminMoveRequest struct {
 	Scope            string `json:"scope"`
 	Device           string `json:"device"`
 	Enrollment       string `json:"enrollment"`
+	Batch            string `json:"batch"`
+	Action           string `json:"action"`
 	Enabled          *bool  `json:"enabled"`
 	MaxMbps          int    `json:"maxMbps"`
 	QuotaGB          *int64 `json:"quotaGB"`

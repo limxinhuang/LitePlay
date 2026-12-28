@@ -1,5 +1,5 @@
 # 开发交接
-最新进度见文末 M20 阶段 B（只读选目录与绑定撤销，无传输、无源删除）。播放最近可运行版本仍为 M19：Android 0.8.3 将 0.8.2 的分段缓存用于家庭加密直连，沿用服务端 1601，待实机验证。见[家庭直连和远程原片缓冲](docs/RELAY.md)。
+最新进度见文末 M20 阶段 C（仅复制传输与发布，无源删除）。播放最近可运行版本仍为 M19：Android 0.8.3 将 0.8.2 的分段缓存用于家庭加密直连，沿用服务端 1601，待实机验证。见[家庭直连和远程原片缓冲](docs/RELAY.md)。
 
 M1 至 M4 代码已交付。用户已用上一阶段家庭测试包在 2015 年 MacBook Air（macOS 12.x）和手机上验证样本播放、进度拖动及断点续播。M5 已实现 macOS 客户端工程、Intel Mac 服务端部署示例、外接盘重连和稳定性测试。默认只监听本机。Mac 原生构建、真实挂载、登录启动及整夜运行仍待验收，见 [Mac 指南](docs/MACOS.md)。电视旧版已安装并配对，用户反馈进入媒体库后方向键无响应。Android 0.5.1 已调整电视目录焦点，待电视复测。用户确认手机亮度和进度拖动正常。0.5.2 已将手机右侧纵滑改为直接调节系统媒体音量。用户反馈播放过程中会自动息屏，0.5.3 已启用 Android 播放亮屏，待实机复测。iPad Safari 尚待实测反馈。
 
@@ -493,3 +493,54 @@ HTTP 测试覆盖子目录、未知 ID、越界路径、完整 GET、HEAD、首�
 ### 下一步
 
 - 阶段 C：仅复制传输（持久队列、分块 durableOffset、暂停恢复、回读校验、无覆盖发布、整批回执、独立月额度账本、播放优先与块间限速），按 C01–C13 验收，仍无任何源删除路径。
+
+## 2026-12-28 · M20 阶段 C · 仅复制传输与发布（无源删除）
+
+### 交付
+
+- `movesink` 接收端补齐批次/文件/分块持久化（move_batches、move_files、move_chunks、move_preflight、move_quota、move_receipts、move_ops）。冻结清单摘要为两端共享的规范 JSON SHA-256；创建批次预留 2 倍总长（暂存+保护副本）并随 durable 下降，余量 max(2 GiB, 卷容量 2%)。分块协议元数据在固定头、正文原始二进制，禁止压缩与多段封装；durableOffset 权威，重放分类：同块返回原结果，部分重叠、不同内容、跳写、超长拒绝。写入顺序固定为读满校验 → WriteAt → Sync → 块索引+断点+额度核销同事务检查点 → 响应；瞬时写入失败不终态化批次，重启截断多余尾部。
+- 独立月搬移账本：接收前预留、按实际收到字节入账、重发计网络消耗、按块开始时间归属家庭时区自然月、崩溃预留核销为已用；与播放额度完全分离。
+- 收齐后后台全文件回读（1 MiB 流式+进度刷新），发布意图持久化 → 逐文件闸门（取消/暂停/授权/目录复核）→ 独立保护副本（复制+Sync+回读核验）→ 无覆盖重命名（Linux renameat2 RENAME_NOREPLACE、Windows MoveFileExW flags=0、macOS renamex_np RENAME_EXCL，均不做竞态的“先检查后覆盖”）→ 正式文件身份+长度+完整回读 → 整批 COMMITTED。回执绑定一次性挑战，逐项核对集合、长度、摘要、身份、代次、卷、目录；旧回执脱机不可授权删除。
+- 崩溃对账：暂存长于账本截断到 durable（仅限本任务暂存），短于账本或身份异常转 review，publish_intent 未完成按意图+身份+哈希对账，正式文件永不截断。Windows 目录句柄不支持 FlushFileBuffers（ACCESS_DENIED），NTFS 元数据日志保证目录项持久化，syncDir 在 Windows 为空操作、Linux 用 fsync。
+- 网络层新增 `/move/v1` preflight/batches/status/seal/publish/receipt/pause/resume/cancel POST 与 chunk PUT，沿用阶段 B 独立鉴权与白名单前精确分发；搬移不进入播放计数、流锁与播放额度。播放优先 busyProbe：活跃流或最近 5 秒读取窗口 → PLAYBACK_BUSY 429 retryAfterMs 2000。管理面 move-settings（额度/限速）、move-maintenance（cleanup-staging，仅归属明确的废弃半成品，未识别文件与硬链接保留）。
+- 发送端 `movesource`：Prepare 流式哈希前后核对源身份，拒绝零字节、非视频、非常规文件与批内重名；任务本机持久化；Submit 预检→提交，仅同批同摘要可重放；Run 只信服务端 durableOffset 续传，续传前重验源身份（大小+mtime），退避 2→60 s ±25% 抖动，块间限速，seal→回读轮询→发布→COMMITTED 轮询→新鲜挑战回执逐项核对。Pause/Resume/Cancel 停在分块或单文件边界。
+- CLI 新增 copy/resume/task/pause/cancel（-mbps/-chunk，Ctrl+C 受控取消）；批次编号完整显示以便续传定位。`CanMove` 恒 false，代码中不存在任何源删除路径。
+- 能力响应 Limits.ChunkBytes 改为可接受块上限 MaxChunk（4 MiB），建议默认值仍为 512 KiB（发送端默认不变）；大文件可显式协商到上限，摊薄每块同步+检查点的固定开销。
+
+### 实际验证（环境同阶段 A/B：Windows 10 x64，PowerShell 5.1，Go 1.26.12，Node 22.23.4，Playwright 经 NODE_PATH，系统 Chrome，FFmpeg 9.0.1，Flutter 3.50.4 / Dart 3.14.4，LLVM-MinGW 20261215，WSL Ubuntu；C 盘 SATA SSD，剩余约 54 GiB）
+
+| 命令（server 或 client 下） | 结果 |
+| --- | --- |
+| `gofmt -l .`、`go vet ./...`、`go mod verify`、`go build ./...` | 通过，all modules verified |
+| `go test -count=1 ./...` | 全部通过（server 38.2s；movesink 20.4s 含 19 项；movesource、moveproto、movetest、relay 均 ok） |
+| `LITEPLAY_MOVE_LARGE=1 go test -count=1 -timeout 15m -run '^TestMoveCopyLargeFile$' -v .` | 通过：4296201863 字节（4 GiB+1234567）稀疏合成文件，耗时 5m44s；头部、跨 2^32 边界、尾部确定性字节回读一致，稀疏区全零，权威偏移=全长，目标/源/保护副本独立哈希一致，播放计数与额度零污染，哨兵未受影响 |
+| `LITEPLAY_BROWSER_TEST=1 go test -count=1 ./...` | 通过（首跑 TestWholeVolumeBrowser 遇 Chrome 不安全端口，修复后复跑通过，见下） |
+| `LITEPLAY_RELAY_DART=1 go test -p 1 -count=1 -run '^Test(DirectBufferedPlayback\|RemotePlayback\|RemoteReadOrder)$' -v .` | 3 项通过；家庭直连 2 次 GET、524288 字节与 M19 一致；回环探测 1443.13 Mbps、首字节 3 ms |
+| `python verify-loopback.py` | 通过：仅 127.0.0.1:8080、206 bytes 2-5/16、重启进度 1395000/3150000 ms 版本 1、样本哈希不变 |
+| client：`dart pub get --enforce-lockfile --offline`、`flutter analyze --no-pub`、`flutter test --no-pub`、`dart run tool/buffer_check.dart` | 依赖锁定成功、分析无问题、28 项通过、缓冲检查 PASS |
+| `CGO_ENABLED=1 CC=clang go test -p 2 -race -count=1 ./...` | 通过，无竞态报告（首跑检出测试变量竞态，修复后复跑通过） |
+| `CGO_ENABLED=1 CC=clang LITEPLAY_BROWSER_TEST=1 LITEPLAY_RELAY_DART=1 go test -p 1 -race -count=1 ./...` | 完整组合通过，无竞态报告 |
+| `CGO_ENABLED=0 GOPROXY=off` 交叉 `go build -trimpath`（windows/amd64 服务端与 CLI、darwin/amd64、linux/arm64、linux/amd64）、`go test -c -trimpath`（linux/amd64、linux/arm64）、`go vet`（linux/arm64、darwin/amd64）、`go version -m` | 均通过（首跑 darwin 因 Linux 专用 API 失败，平台拆分后复跑通过） |
+| WSL Ubuntu 运行 linux/amd64 测试二进制 `-test.v`（多次） | 52 项通过、9 项跳过（FFmpeg 缺失 2、浏览器未启用 4、Dart 未启用 1、TestDirectPlan 1、大文件门控 1）、0 失败；多次运行用例集合一致 |
+| CLI 离线冒烟（临时目录+合成绑定，用后清理） | 无参数退出码 2；未导入时 status/dirs/copy 退出码 1；无任务 resume、无 -batch 的 task 退出码 1；非法绑定拒绝；合法导入退出码 0 且不回显一次性秘密；导入后 status 显示未兑换；forget 退出码 0 |
+
+新增测试 17 项：movesink 11 项（全链路、重放规则、块边界 ±1/整倍数、三段故障注入崩溃对账、回读期篡改、同名冲突发布、额度账本与崩溃核销、取消与归属清理、慢回读短请求、批量上限 100/101、播放优先）；server 传输 5 项（多来源端到端、断网续传复用同一钉扎证书、上传中取消、播放优先端到端、Prepare 危险样本拒绝）；大文件 1 项（LITEPLAY_MOVE_LARGE=1 门控）。
+
+### 失败与修复
+
+- 大文件首跑 10 分钟上下文超时。临时微基准（用后删除）定位：每块固定持久化开销约 50 ms（两次 FULL 同步事务+暂存 FlushFileBuffers，本机 SATA SSD），发送端每块新建 TLS 连接另加约 20 ms；512 KiB×8193 块仅上传即约 10 分钟。修复：能力响应 ChunkBytes 公布可接受上限 4 MiB（建议默认 512 KiB 与发送端默认不变），大文件测试显式协商 4 MiB，总耗时降至 5m44s。块大小随链路速率自适应、连接复用为后续优化项，未改每块同步+检查点的持久化顺序。
+- darwin 交叉构建报 `unix.Renameat2` 未定义：identity_unix.go（unix 标签）含 Linux 专用 API。拆分为 identity_linux.go（renameat2）与 identity_darwin.go（renamex_np RENAME_EXCL），共享部分留在 identity_unix.go。macOS 接收端非部署目标，行为待实机验证。
+- Chrome 报 ERR_UNSAFE_PORT：httptest 随机端口恰落在 6666（Chrome 不安全端口名单）。三个 verify-*.cjs 的 chromium.launch 增加 `--explicitly-allowed-ports=<测试端口>`，复跑通过。
+- 竞态首跑报告 TestMoveCopyPlaybackPriority 的测试 busy 布尔跨协程读写竞态，改用 atomic.Bool，两组竞态复跑均无报告。
+- Dart 三项首跑失败因 PATH 未含 flutter/bin（环境遗漏，非代码问题），加入后通过。
+- CLI 批次编号原只显示前 8 位，resume/task/pause/cancel 无法定位；改为完整显示（批次编号非凭据，访问仍需设备凭据）。
+
+### 实机待测与限制
+
+- C01–C13 中 C01（100/101/多来源）、C03（块边界与 >4 GiB）、C04（重放分类）、C05/C10（故障注入崩溃对账）、C08（篡改回读）、C09（同名冲突）、C11（慢回读短请求）、C12（上传中取消）、C13（归属清理）已有确定性测试。C02 危险样本当前依赖冻结前拒绝与“无删除路径”，硬链接/额外数据流/云占位识别属阶段 D 删除闸门；C06 长离线与切换网络、C07 真实盘满/数据库写入失败、C12 校验与发布期间取消的专用用例、C13 保留期自动过期仍待补充或实机。
+- CLI 经真实中转（7099 TLS 隧道）的 copy/resume 未实机验证；本轮端到端用本地自签 TLS 等价覆盖。第二真实 SMB 客户端并发写、真实 ENOSPC、DPAPI 跨用户/跨机器、macOS 接收端均未测。
+- 未接触真实媒体、线上中转、树莓派或公司服务器；未安装服务、未改防火墙/路由器/系统服务。测试仅用临时目录与合成数据；大文件为稀疏合成字节，不是可解码视频，播放回归沿用既有合成样本与浏览器用例。
+
+### 下一步
+
+- 阶段 D：搬移删除闸门（清单冻结、新鲜回执+挑战、cleanup-check/cleanup-result 许可、按句柄删除 CreateFileW→FileIdInfo→删除意图→SetFileInformationByHandle(FileDispositionInfo)→关闭核实→结果入库、保护副本生命周期），D01–D18 全部通过后才开放搬移。

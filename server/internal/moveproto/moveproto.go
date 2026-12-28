@@ -189,6 +189,31 @@ func DigestBytes(raw []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// PreflightDigest 绑定预检版本到目标目录与冻结的名称/长度/顺序集合。
+// 两端用同一规范序列化计算；哈希在预检后才产生，不参与此摘要。
+func PreflightDigest(dirID string, files []ManifestFile) (string, error) {
+	type pfFile struct {
+		Name  string `json:"name"`
+		Size  int64  `json:"size"`
+		Order int    `json:"order"`
+	}
+	type pf struct {
+		DirID string   `json:"dirId"`
+		Files []pfFile `json:"files"`
+	}
+	p := pf{DirID: dirID, Files: []pfFile{}}
+	for _, f := range files {
+		p.Files = append(p.Files, pfFile{f.Name, f.Size, f.Order})
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(p); err != nil {
+		return "", err
+	}
+	return DigestBytes(bytes.TrimRight(buf.Bytes(), "\n")), nil
+}
+
 var idPattern = func(s string) bool {
 	if len(s) < 16 || len(s) > 64 {
 		return false

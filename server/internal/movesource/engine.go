@@ -26,9 +26,10 @@ import (
 
 // Error 是协议错误。Code 供界面分类，Message 是安全中文说明。
 type Error struct {
-	Code    moveproto.Code
-	Status  int
-	Message string
+	Code         moveproto.Code
+	Status       int
+	Message      string
+	RetryAfterMs int64
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -219,7 +220,7 @@ func (e *Engine) call(path string, req any, out any, auth bool) error {
 		if code == "" {
 			code = moveproto.Retryable
 		}
-		return &Error{Code: code, Status: resp.StatusCode, Message: env.Message}
+		return &Error{Code: code, Status: resp.StatusCode, Message: env.Message, RetryAfterMs: env.RetryAfterMs}
 	}
 	if out != nil {
 		return json.Unmarshal(raw, out)

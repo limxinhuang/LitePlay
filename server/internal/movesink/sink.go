@@ -5,10 +5,12 @@
 package movesink
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -58,6 +60,7 @@ type Config struct {
 // Sink 是接收助手实例。同一数据目录同一时刻只允许一个实例。
 type Sink struct {
 	mu          sync.Mutex
+	writeMu     sync.Mutex // 首版单写任务、单在途块；与状态锁分离，状态查询不被慢写阻塞
 	rootPath    string
 	root        *os.Root
 	db          *sql.DB
@@ -68,6 +71,21 @@ type Sink struct {
 	scopeID     string
 	writable    bool
 	now         func() time.Time
+	// 策略由管理面设置：额度上限（0 为不限）、限速上限、播放优先探针。
+	quotaLimit int64
+	maxMbps    int
+	busyProbe  func() bool
+	// 后台校验/发布任务。
+	jobCtx    context.Context
+	jobCancel context.CancelFunc
+	jobsWG    sync.WaitGroup
+	jobs      map[string]bool // opID -> 运行中
+	// 测试故障注入与慢读模拟（生产为 nil/0）。
+	readDelay         time.Duration
+	faultAfterWrite   func() error
+	faultBeforeRename func() error
+	faultAfterRename  func() error
+	faultBeforeCommit func() error
 }
 
 // Open 校验根目录、登记卷身份、分配新的 mountEpoch 并打开状态库。
@@ -94,7 +112,9 @@ func Open(cfg Config) (*Sink, error) {
 		return nil, ErrOffline
 	}
 	s := &Sink{rootPath: resolved, root: root, volumeID: cfg.VolumeID,
-		volumeAlias: cfg.VolumeAlias, scopePath: filepath.ToSlash(cfg.Scope), now: cfg.Now}
+		volumeAlias: cfg.VolumeAlias, scopePath: filepath.ToSlash(cfg.Scope), now: cfg.Now,
+		jobs: map[string]bool{}}
+	s.jobCtx, s.jobCancel = context.WithCancel(context.Background())
 	if err := os.MkdirAll(cfg.DataDir, 0700); err != nil {
 		root.Close()
 		return nil, err
@@ -188,7 +208,42 @@ func (s *Sink) initialize(root *os.Root, writable bool) error {
 		return err
 	}
 	s.writable = writable && s.probeWritable()
+	if err := s.ensureStaging(); err != nil {
+		return err
+	}
+	if err := s.recoverBatches(); err != nil {
+		return err
+	}
 	return nil
+}
+
+// ensureStaging 确认暂存/保护区归属。用户已有同名目录不得被接管：
+// 缺少本实例标记时禁用写入，而不是覆盖或清空。
+func (s *Sink) ensureStaging() error {
+	marker := filepath.Join(s.rootPath, StagingName, "owner.json")
+	raw, err := os.ReadFile(marker)
+	if err == nil {
+		var own struct {
+			Instance string `json:"instance"`
+			Volume   string `json:"volume"`
+		}
+		if json.Unmarshal(raw, &own) == nil && own.Instance == s.meta("instance") && own.Volume == s.volumeID {
+			return nil
+		}
+		s.writable = false
+		return nil
+	}
+	if !os.IsNotExist(err) {
+		return err
+	}
+	if !s.writable {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Join(s.rootPath, StagingName), 0700); err != nil {
+		return err
+	}
+	data, _ := json.Marshal(map[string]string{"instance": s.meta("instance"), "volume": s.volumeID})
+	return os.WriteFile(marker, data, 0600)
 }
 
 func bump(generation string) string {
@@ -208,8 +263,10 @@ func (s *Sink) probeWritable() bool {
 	return os.Remove(name) == nil
 }
 
-// Close 释放目录句柄与状态库。
+// Close 停止后台任务，释放目录句柄与状态库。
 func (s *Sink) Close() error {
+	s.jobCancel()
+	s.jobsWG.Wait()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	err := s.db.Close()
@@ -217,6 +274,24 @@ func (s *Sink) Close() error {
 		err = e
 	}
 	return err
+}
+
+// SetPolicy 更新管理面策略。额度单位字节（0 为不限），限速单位 Mbps。
+func (s *Sink) SetPolicy(quotaBytes int64, maxMbps int, busy func() bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.quotaLimit = quotaBytes
+	s.maxMbps = maxMbps
+	s.busyProbe = busy
+}
+
+// QuotaOverview 返回当月搬移账本（管理面展示）。
+func (s *Sink) QuotaOverview() (month string, used, reserved, limit int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	month = monthKey(s.now())
+	_ = s.db.QueryRow(`SELECT used,reserved FROM move_quota WHERE month=?`, month).Scan(&used, &reserved)
+	return month, used, reserved, s.quotaLimit
 }
 
 func (s *Sink) meta(key string) string {
@@ -482,9 +557,11 @@ func (s *Sink) capabilitiesLocked() Capabilities {
 	return Capabilities{
 		VolumeAlias: s.volumeAlias, VolumeID: s.volumeID, MountEpoch: s.epoch,
 		ScopeID: s.scopeID, RootDirID: s.scopeID, FreeBytes: free,
-		Writable: s.writable, CanCopy: s.writable, CanMove: false,
+		Writable: s.writable, CanCopy: s.writable, CanMove: false, MaxMbps: s.maxMbps,
 		Limits: Limits{MaxBatchFiles: moveproto.MaxBatchFiles, MaxDirPage: moveproto.MaxDirPage,
-			MaxNameBytes: moveproto.MaxNameBytes, ChunkBytes: moveproto.DefaultChunk, MinChunkBytes: moveproto.MinChunk},
+			// ChunkBytes 是可接受块上限；建议默认值仍为 DefaultChunk（512 KiB），
+			// 发送端默认用建议值，大文件可显式协商到上限以摊薄每块持久化开销。
+			MaxNameBytes: moveproto.MaxNameBytes, ChunkBytes: moveproto.MaxChunk, MinChunkBytes: moveproto.MinChunk},
 		Formats: moveproto.VideoExtensions,
 	}
 }

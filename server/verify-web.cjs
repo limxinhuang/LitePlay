@@ -133,7 +133,7 @@ async function check() {
       if (res?.ok && (await res.json()).items[0]?.name === '家庭 剧集') break;
       assert(Date.now() < limit, '启动失败');
     }
-    browser = useWebkit ? await webkit.launch() : await chromium.launch({ channel: 'chrome' });
+    browser = useWebkit ? await webkit.launch() : await chromium.launch({ channel: 'chrome', args: ['--explicitly-allowed-ports=' + new URL(url).port] });
     const page = await browser.newPage({ viewport: { width: 820, height: 1080 }, hasTouch: true });
     const errors = [];
     page.on('pageerror', (error) => {
@@ -223,7 +223,7 @@ async function check() {
 async function paired() {
   const origin = process.env.LITEPLAY_TEST_SERVER;
   assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin));
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch({ channel: 'chrome', args: ['--explicitly-allowed-ports=' + new URL(origin).port] });
   try {
     const page = await browser.newPage({ hasTouch: true, viewport: { width: 820, height: 1080 } });
     await page.goto(origin);
