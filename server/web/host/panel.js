@@ -25,7 +25,7 @@ function navigate(){
 window.addEventListener('hashchange',()=>{
   navigate();
   window.scrollTo(0,0);
-  if(location.hash==='#remote'&&!$('home').hidden)relayStatus().catch(()=>{});
+  if(location.hash==='#remote'&&!$('home').hidden){relayStatus().catch(()=>{});moveStatus();}
 });
 document.addEventListener('admin-ready',()=>{
   connected=true;
@@ -52,6 +52,7 @@ async function connectMedia(){
   try{
     await api('media');
     if(epoch===mediaEpoch)await window.mediaConsole.load();
+    if(epoch===mediaEpoch)moveStatus();
   }catch{
     if(epoch!==mediaEpoch)return;
     connecting=false;
@@ -167,6 +168,9 @@ function login(change=false, initial=false) {
   $('enter').textContent=change ? '保存并进入' : '登录';
   if (!initial) $('auth').reset();
   $('secret').value='';
+  $('moveAlias').value='';
+  $('moveScanHint').textContent='';
+  moveCfgVersion=0;moveWasEnabled=false;moveLastScope='.';
 }
 async function api(op, data={}) {
   const headers={'X-LitePlay':'1'};
@@ -273,6 +277,7 @@ $('auth').onsubmit=busy(async()=>{
 $('authBack').onclick=$('refresh').onclick=busy(async()=>{
   render(await api('status'));
   await relayStatus();
+  await moveStatus();
 });
 $('account').onclick=()=>{message('');login(true);};
 $('signOut').onclick=$('logout').onclick=busy(async()=>{await api('logout');login();});
@@ -305,6 +310,206 @@ for (const op of ['update','rollback']) {
     return '服务正在重启，页面将在 12 秒后刷新。如暂时无法连接，请稍后刷新并核对版本号。';
   });
 }
+// ===== 视频搬移（E3）。管理操作经 /admin/api/move-*，沿用同一会话与防跨站检查。
+// 界面永不回显长期密钥与一次性秘密；绑定文件只作为下载交给管理员。
+let moveCfgVersion=0, moveWasEnabled=false, moveLastScope='.';
+const gb=b=>(b/1e9).toFixed(2);
+const moveTime=ms=>ms?new Date(ms).toLocaleString('zh-CN',{hour12:false}):'从未';
+const moveStateLabel=s=>({queued:'排队',transferring:'收取中',paused:'已暂停',verifying:'校验中',publishing:'发布中',committed:'已完成',cancelled:'已取消',failed:'失败',review:'待复核'}[s]||s);
+const moveFileLabel=s=>({pending:'等待',receiving:'收取中',sealed:'已收齐',verified:'已校验',published:'已发布',conflict:'同名冲突',failed:'失败',review:'待复核'}[s]||s);
+const moveShort=id=>id.length>8?id.slice(0,8)+'…':id;
+async function moveApi(op,data){
+  const method=op==='move-status'?'GET':'POST';
+  const headers={'X-LitePlay':'1'};
+  if(method==='POST')headers['Content-Type']='application/json';
+  const res=await fetch('/admin/api/'+op,{method,headers,cache:'no-store',body:method==='POST'?JSON.stringify(data||{}):undefined});
+  if(res.status===401)throw Error('管理会话未就绪，请刷新页面。');
+  if(res.status===404)return null;
+  if(!res.ok)throw Error(({400:'请检查搬移设置。',403:'请从管理地址打开页面。',409:'设置已被其他会话修改，请刷新后重试。',503:'服务暂不可用，请稍后重试。'})[res.status]||'搬移操作未完成。');
+  if(res.status===204)return null;
+  return res.json();
+}
+function moveRow(text,meta){
+  const row=document.createElement('div');row.className='moveRow';
+  const head=document.createElement('div');head.textContent=text;row.appendChild(head);
+  if(meta){const m=document.createElement('div');m.className='moveMeta';m.textContent=meta;row.appendChild(m);}
+  return row;
+}
+function moveButton(row,label,attrs){
+  let bar=row.querySelector('.formButtons');
+  if(!bar){bar=document.createElement('div');bar.className='formButtons';row.appendChild(bar);}
+  const b=document.createElement('button');b.type='button';b.textContent=label;
+  for(const k in attrs)b.dataset[k]=attrs[k];
+  bar.appendChild(b);return b;
+}
+function moveEmpty(box,text){const p=document.createElement('p');p.className='moveEmpty';p.textContent=text;box.replaceChildren(p);}
+async function moveStatus(){
+  try{
+    const info=await moveApi('move-status');
+    const controls=['moveEnabled','moveScope','moveMbps','moveQuota','movePriority','saveMove','stopMove','moveAlias','moveBind','moveScan'];
+    if(!info){
+      badge('moveState','未运行',false);
+      $('moveNote').textContent='播放服务未启用搬移接收助手。普通播放不受影响。';
+      $('moveDeps').replaceChildren();
+      $('moveUsage').textContent='';
+      for(const id of controls)$(id).disabled=true;
+      moveEmpty($('moveEnrollments'),'接收助手未运行。');moveEmpty($('moveDevices'),'接收助手未运行。');
+      moveEmpty($('moveBatches'),'接收助手未运行。');moveEmpty($('moveStaging'),'接收助手未运行。');
+      return;
+    }
+    for(const id of controls)$(id).disabled=false;
+    moveCfgVersion=info.settings.configVersion;
+    moveWasEnabled=info.enabled;moveLastScope=info.settings.scope||'.';
+    badge('moveState',info.enabled?'已开启':'已关闭',info.enabled);
+    $('moveNote').textContent=info.enabled?'仅已绑定的 Windows 电脑可以搬入所选范围；播放优先策略生效中。':'默认关闭。开启后仅已绑定的 Windows 电脑可以把视频搬入所选范围；播放不受影响。';
+    const deps=[['播放服务在线',connected],['媒体盘已挂载',!!(state&&state.mounted)],['文件共享已开启',!!(state&&state.share!=='off')],['中转已绑定',info.relayBound],['目标卷可写',info.writable]];
+    $('moveDeps').replaceChildren(...deps.map(([name,ok])=>{const li=document.createElement('li');li.className=ok?'ok':'bad';li.textContent=(ok?'✓ ':'✗ ')+name;return li;}));
+    $('moveEnabled').checked=info.enabled;
+    const scope=info.settings.scope||'.';
+    if(![...$('moveScope').options].some(o=>o.value===scope))$('moveScope').add(new Option(scope,scope));
+    $('moveScope').value=scope;
+    $('moveMbps').value=String(info.settings.maxMbps||5);
+    $('moveQuota').value=String(info.settings.quotaGB||0);
+    $('movePriority').checked=info.settings.playbackPriority;
+    const q=info.quota;
+    $('moveUsage').textContent='本月搬移已用 '+gb(q.used)+' GB'+(q.reserved>0?'（在途预留 '+gb(q.reserved)+' GB）':'')+'，额度 '+(q.limit>0?gb(q.limit)+' GB':'不限')+'。目标卷剩余 '+gb(info.freeBytes)+' GB。额度与每月播放上限分开计算。';
+    // 待兑换（只显示别名与有效期，不显示秘密）。
+    const pending=(info.enrollments||[]).filter(e=>!e.consumed&&e.expires>Date.now());
+    if(!pending.length)moveEmpty($('moveEnrollments'),'暂无待兑换的绑定。');
+    else{
+      $('moveEnrollments').replaceChildren(...pending.map(e=>{
+        const row=moveRow(e.alias,'有效至 '+moveTime(e.expires));
+        moveButton(row,'作废',{enrollment:e.id});
+        return row;
+      }));
+    }
+    // 已绑定设备（别名、绑定时间、最后在线；撤销独立于播放设备）。
+    const devs=info.devices||[];
+    if(!devs.length)moveEmpty($('moveDevices'),'暂无已绑定的 Windows 设备。');
+    else{
+      $('moveDevices').replaceChildren(...devs.map(d=>{
+        const row=moveRow(d.alias+(d.revokedAt?'（已撤销）':''),'绑定于 '+moveTime(d.enrolledAt)+' · 最后在线 '+moveTime(d.lastSeen));
+        if(!d.revokedAt)moveButton(row,'撤销',{device:d.id});
+        return row;
+      }));
+    }
+    renderMoveBatches(info.batches||[]);
+    renderMoveStaging(info.batches||[]);
+ }catch{
+    badge('moveState','读取失败',false);
+  }
+}
+function renderMoveBatches(batches){
+  const box=$('moveBatches');
+  if(!batches.length){moveEmpty(box,'暂无接收批次。');return;}
+  box.replaceChildren(...batches.map(b=>{
+    const row=moveRow((b.mode==='move'?'搬移 ':'复制 ')+moveShort(b.id)+' · '+moveStateLabel(b.state),
+      (b.deviceAlias||'未知设备')+' · 已发布 '+b.published+'/'+b.files+' 个 · 已持久化 '+gb(b.durableBytes)+' / '+gb(b.totalBytes)+' GB'+
+      (b.mode==='move'?' · Windows 已清理 '+b.cleanup.deleted+' 保留 '+b.cleanup.retained+' 未知 '+b.cleanup.unknown:'')+
+      (b.error?' · '+b.error:''));
+    moveButton(row,'展开详情',{batch:b.id});
+    const detail=document.createElement('div');detail.className='moveDetail';detail.hidden=true;row.appendChild(detail);
+    return row;
+  }));
+}
+function renderMoveStaging(batches){
+  const box=$('moveStaging');
+  const rows=batches.filter(b=>(!['committed','cancelled'].includes(b.state)&&b.stagingBytes>0)||b.protectBytes>0);
+  if(!rows.length){moveEmpty(box,'没有需要清理的暂存。');return;}
+  box.replaceChildren(...rows.map(b=>{
+    const ageH=Math.max(0,Math.round((Date.now()-b.updated)/3600000));
+    const row=moveRow(moveShort(b.id)+' · '+(b.deviceAlias||'未知设备')+' · '+moveStateLabel(b.state),
+      '暂存 '+gb(b.stagingBytes)+' GB'+(b.protectBytes>0?' · 保护副本 '+gb(b.protectBytes)+' GB':'')+' · 卷 '+moveShort(b.volumeId)+' · 更新于 '+moveTime(b.updated)+'（约 '+ageH+' 小时前）');
+    if(b.stagingBytes>0&&!['committed','cancelled'].includes(b.state))moveButton(row,'清理暂存',{batch:b.id,action:'cleanup-staging'});
+    if(b.protectBytes>0)moveButton(row,'释放保护副本',{batch:b.id,action:'release-protect'});
+    return row;
+  }));
+}
+$('saveMove').onclick=busy(async()=>{
+  const quota=Number($('moveQuota').value);
+  if(!Number.isInteger(quota)||quota<0||quota>100000)throw Error('搬移额度应为 0 到 100000 的整数 GB。');
+  const enabled=$('moveEnabled').checked,scope=$('moveScope').value;
+  if(enabled&&!moveWasEnabled&&!confirm('确认开启视频搬移？仅已绑定的 Windows 电脑可以写入所选范围，播放不受影响。'))return;
+  if(scope!==moveLastScope&&!confirm('更改搬入范围会使旧绑定授权与未完成的清理许可失效，旧任务不会写进新范围。确认更改？'))return;
+  await moveApi('move-settings',{enabled,scope,maxMbps:Number($('moveMbps').value),quotaGB:quota,playbackPriority:$('movePriority').checked,configVersion:moveCfgVersion});
+  await moveStatus();
+  return '搬移设置已保存。';
+});
+$('stopMove').onclick=busy(async()=>{
+  if(!confirm('确认停止接收？新请求将被拒绝，进行中的批次停在已确认的分块边界，已发布文件保留。'))return;
+  await moveApi('move-settings',{enabled:false,configVersion:moveCfgVersion});
+  await moveStatus();
+  return '已停止接收搬移。';
+});
+$('moveBind').onclick=busy(async()=>{
+  const alias=$('moveAlias').value.trim();
+  if(!alias||[...alias].length>32)throw Error('设备别名需 1 至 32 个字符。');
+  const res=await fetch('/admin/api/move-enroll',{method:'POST',headers:{'X-LitePlay':'1','Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({alias,scope:$('moveScope').value})});
+  if(res.status===401)throw Error('管理会话未就绪，请刷新页面。');
+  if(res.status===409)throw Error('请先完成中转绑定，再签发搬移绑定文件。');
+  if(!res.ok)throw Error('签发失败，请刷新后重试。');
+  const blob=await res.blob();
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');a.href=url;a.download='liteplay-binding.lpmove';document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),5000);
+  await moveStatus();
+  return '绑定文件已下载，10 分钟内有效。请通过已获准的安全方式带到 Windows，不要放入聊天、截图或日志。';
+});
+$('moveScan').onclick=busy(async()=>{
+  await moveApi('scan',{});
+  $('moveScanHint').textContent='统计刷新已触发。正式发布后的文件按现有目录规则可见；扫描失败不会影响已发布视频，也不需要重传。';
+  return '媒体库统计刷新中。';
+});
+$('moveEnrollments').addEventListener('click',e=>{
+  const b=e.target.closest('button[data-enrollment]');if(!b)return;
+  busy(async()=>{
+    if(!confirm('确认作废这份未兑换的绑定？作废后不可恢复。'))return;
+    await moveApi('move-revoke',{enrollment:b.dataset.enrollment});
+    await moveStatus();
+    return '绑定已作废。';
+  })();
+});
+$('moveDevices').addEventListener('click',e=>{
+  const b=e.target.closest('button[data-device]');if(!b)return;
+  busy(async()=>{
+    if(!confirm('确认撤销这台 Windows 设备的搬移凭据？不影响正常播放设备。'))return;
+    await moveApi('move-revoke',{device:b.dataset.device});
+    await moveStatus();
+    return '设备搬移凭据已撤销。';
+  })();
+});
+$('moveBatches').addEventListener('click',e=>{
+  const b=e.target.closest('button[data-batch]');if(!b)return;
+  busy(async()=>{
+    const row=b.closest('.moveRow'),detail=row.querySelector('.moveDetail');
+    if(!detail.hidden){detail.hidden=true;b.textContent='展开详情';return;}
+    const d=await moveApi('move-batch',{batch:b.dataset.batch});
+    if(!d||!d.batch)throw Error('批次不存在或已清理。');
+    detail.replaceChildren();
+    const p=document.createElement('p');p.className='moveMeta';
+    p.textContent='目标目录：'+(d.batch.dirPath==='.'?'授权根目录':d.batch.dirPath);
+    detail.appendChild(p);
+    for(const f of d.batch.files){
+      const li=document.createElement('div');li.className='moveFile';
+      li.textContent=f.name+' · '+gb(f.size)+' GB · '+moveFileLabel(f.state)+' · 已持久化 '+gb(f.durable)+' GB';
+      detail.appendChild(li);
+    }
+    detail.hidden=false;b.textContent='收起';
+  })();
+});
+$('moveStaging').addEventListener('click',e=>{
+  const b=e.target.closest('button[data-action]');if(!b)return;
+  busy(async()=>{
+    const action=b.dataset.action,batch=b.dataset.batch;
+    const prompt=action==='cleanup-staging'?
+      '确认清理该批次的未提交暂存？只删除归属可证的暂存文件，不触碰已发布文件。':
+      '确认释放已过保留期的保护副本？仅释放已完成对账且再验无误的副本，释放后不可再用于恢复。';
+    if(!confirm(prompt))return;
+    const r=await moveApi('move-maintenance',{batch,action});
+    await moveStatus();
+    return action==='cleanup-staging'?'暂存已清理。':'已释放 '+((r&&r.released)||0)+' 份保护副本。';
+  })();
+});
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
 busy(async()=>openHome(await api('session')))();
 })();

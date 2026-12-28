@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"liteplay/server/internal/movetest"
 	"liteplay/server/internal/relay"
 	"net/http"
 	"net/http/httptest"
@@ -90,6 +91,12 @@ func TestHostBrowser(t *testing.T) {
 	p := testPanel(t)
 	s, _, _ := fixture(t)
 	a := newAccess(s)
+	// E3：接入搬移接收助手（隔离临时目录，默认关闭）与中转绑定材料。
+	tree := movetest.NewTree(t)
+	m, err := newMoveService(tree.Target, tree.Data, "volume-test00000000000000000001", "测试媒体盘", "")
+	check(t, err)
+	t.Cleanup(m.close)
+	a.move = m
 	a.host = "192.168.1.2:8080"
 	player := httptest.NewServer(http.HandlerFunc(a.localHTTP))
 	defer player.Close()
@@ -104,15 +111,21 @@ func TestHostBrowser(t *testing.T) {
 	p.host = ts.Listener.Addr().String()
 	ts.StartTLS()
 	defer ts.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 70*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", "verify-panel.cjs")
 	cmd.Env = append(os.Environ(), "LITEPLAY_TEST_SERVER="+ts.URL)
-	_, link, err := relay.Generate("203.0.113.5")
+	creds, link, err := relay.Generate("203.0.113.5")
 	check(t, err)
 	path := filepath.Join(t.TempDir(), "test.lpr")
 	check(t, putPrivate(path, link))
 	cmd.Env = append(cmd.Env, "LITEPLAY_TEST_BINDING="+path)
+	relayDir := t.TempDir()
+	cfg, _ := json.Marshal(remoteConfig{link, true, 10})
+	check(t, os.WriteFile(filepath.Join(relayDir, "remote.json"), cfg, 0600))
+	key, _ := json.Marshal(creds.Identity)
+	check(t, os.WriteFile(filepath.Join(relayDir, "remote-key.json"), key, 0600))
+	m.relayDir = relayDir
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("browser %v %s", err, b)
 	}

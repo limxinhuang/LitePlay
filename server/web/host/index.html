@@ -96,6 +96,7 @@
 <label for="secret" id="secretLabel">独立共享密码</label>
 <input id="secret" type="password" minlength="12" maxlength="100" autocomplete="new-password" placeholder="至少 12 位">
 <div class="formButtons"><button class="primary" id="share">应用共享</button><button id="smbpassword">保存密码</button></div>
+<p><a href="#remote">视频搬移：把 Windows 上的视频安全搬入这块硬盘 →</a></p>
 </section></div>
   <div data-page="remote" hidden>
     <section class="panel formCard diagnostic">
@@ -133,6 +134,44 @@
 </div>
 <p id="relayUsage"></p>
 <div class="formButtons"><button class="primary" id="saveRelay" disabled>保存远程设置</button><button id="checkRelay">检查连接</button></div>
+</section>
+<section class="panel formCard" id="moveCard">
+<h2><svg aria-hidden="true"><use href="#i-copy"/></svg>视频搬移 <em id="moveState" class="off">已关闭</em></h2>
+<p id="moveNote">默认关闭。开启后仅已绑定的 Windows 电脑可以把视频搬入所选范围；播放不受影响。</p>
+<ul id="moveDeps" class="moveDeps"></ul>
+<div class="relayFields">
+<div><label for="moveScope">允许搬入范围</label><select id="moveScope"><option value=".">跟随共享范围</option><option value="Media">仅 Media 文件夹</option></select></div>
+<div><label for="moveMbps">最大速率（Mbps）</label><select id="moveMbps"><option value="2">2</option><option value="5" selected>5</option><option value="10">10</option><option value="20">20</option></select></div>
+<div><label for="moveQuota">本月搬移额度（GB，0 不限）</label><input id="moveQuota" type="number" min="0" max="100000" step="1" value="0"></div>
+</div>
+<label class="moveCheck"><input type="checkbox" id="movePriority" checked>播放时暂停搬移</label>
+<label class="moveCheck"><input type="checkbox" id="moveEnabled">允许接收搬移（默认关闭）</label>
+<p id="moveUsage"></p>
+<div class="formButtons"><button class="primary" id="saveMove">保存搬移设置</button><button id="stopMove">停止接收</button></div>
+</section>
+<section class="panel formCard">
+<h2><svg aria-hidden="true"><use href="#i-shield"/></svg>绑定管理</h2>
+<p>一次性绑定文件 10 分钟内有效。请通过已获准的安全方式带到 Windows，不要放入聊天、截图或普通日志。界面永不回显长期密钥。</p>
+<div class="relayFields"><div><label for="moveAlias">Windows 设备别名（1 至 32 字符）</label><input id="moveAlias" maxlength="32" placeholder="如：公司电脑"></div></div>
+<div class="formButtons"><button class="primary" id="moveBind">生成绑定文件</button></div>
+<h3>待兑换</h3><div id="moveEnrollments"></div>
+<h3>已绑定设备</h3><div id="moveDevices"></div>
+</section>
+<section class="panel formCard">
+<h2><svg aria-hidden="true"><use href="#i-net"/></svg>接收队列</h2>
+<p>默认隐藏片名与目录；已登录管理员可展开本地详情。</p>
+<div id="moveBatches"></div>
+</section>
+<section class="panel formCard">
+<h2><svg aria-hidden="true"><use href="#i-disk"/></svg>清理暂存</h2>
+<p>只清理归属可证的未提交暂存与已过保留期的保护副本，不递归清理用户目录，不删除完成文件。</p>
+<div id="moveStaging"></div>
+</section>
+<section class="panel formCard">
+<h2><svg aria-hidden="true"><use href="#i-refresh"/></svg>媒体刷新</h2>
+<p>文件正式发布后按现有目录按需读取规则可见。合并触发一次统计刷新；扫描失败不影响已发布视频，禁止因此重传或覆盖。</p>
+<div class="formButtons"><button id="moveScan">刷新媒体库统计</button></div>
+<p id="moveScanHint" role="status"></p>
 </section>
   </div>
   <div data-page="settings" hidden>

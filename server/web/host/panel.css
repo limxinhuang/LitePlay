@@ -61,6 +61,19 @@ button:disabled { cursor:default; box-shadow:none; opacity:.58 }
 .diagnostic summary { cursor:pointer; color:var(--accent); font-weight:550; font-size:14px }
 .calc { grid-template-columns:1fr 1fr }
 .calc input { margin-top:6px; background:white }
+.formCard h3 { font-size:15px; margin:18px 0 6px }
+.formCard p a { white-space:normal; overflow-wrap:anywhere }
+.moveDeps { list-style:none; padding:0; margin:14px 0; display:grid; gap:6px; font-size:14px }
+.moveDeps li.ok { color:#007366 }
+.moveDeps li.bad { color:#914710 }
+.moveCheck { display:flex; align-items:center; gap:8px; margin-top:14px; font-size:14px; font-weight:550 }
+.moveCheck input { width:18px; height:18px; accent-color:var(--accent) }
+.moveRow { border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin-top:10px; font-size:14px; overflow-wrap:anywhere }
+.moveMeta { color:var(--muted); font-size:13px; margin-top:4px; overflow-wrap:anywhere }
+.moveRow .formButtons { margin-top:10px }
+.moveDetail { margin-top:8px; border-top:1px dashed var(--line); padding-top:8px }
+.moveFile { font-size:13px; color:var(--muted); padding:3px 0; overflow-wrap:anywhere }
+.moveEmpty { color:var(--muted); font-size:14px; margin-top:10px }
 #notice,#feedback { background:#fff2da; color:#914710; padding:12px 18px; border-radius:13px; margin-bottom:16px; font-size:14px }
 #feedback { position:fixed; top:18px; z-index:5; left:50%; transform:translateX(-50%); width:max-content; max-width:92vw; box-shadow:0 8px 22px #1c294524; pointer-events:none }
 #feedback.ok { background:var(--ink); color:white }

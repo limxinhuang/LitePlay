@@ -1,6 +1,8 @@
 const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const path=require('node:path');
+const fs=require('node:fs');
+const os=require('node:os');
 async function run(){
   const url=process.env.LITEPLAY_TEST_SERVER;
   assert.match(url,/^https:\/\/127\.0\.0\.1:\d+$/);
@@ -72,6 +74,43 @@ async function run(){
     await page.selectOption('#relayMode','off');
     await page.click('#saveRelay');
     await page.waitForFunction(()=>document.querySelector('#relayState').textContent==='已关闭');
+    // E3：视频搬移卡片（远程播放页下，默认关闭）。
+    await visit('remote');
+    await page.waitForFunction(()=>document.querySelector('#moveState').textContent==='已关闭');
+    assert.match(await page.textContent('#moveDeps'),/中转已绑定/);
+    assert.match(await page.textContent('#moveDeps'),/✓ 目标卷可写/);
+    // 启用并设置独立额度（不复用每月播放上限输入框）。
+    await page.check('#moveEnabled');
+    await page.fill('#moveQuota','20');
+    await page.selectOption('#moveMbps','10');
+    await page.click('#saveMove');
+    await page.waitForFunction(()=>document.querySelector('#moveState').textContent==='已开启');
+    assert.equal(await page.inputValue('#relayLimit'),'15');
+    assert.match(await page.textContent('#moveUsage'),/20\.00 GB/);
+    // 签发一次性绑定文件：只下载，页面永不回显秘密。
+    await page.fill('#moveAlias','公司电脑');
+    const [download]=await Promise.all([page.waitForEvent('download'),page.click('#moveBind')]);
+    assert.equal(download.suggestedFilename(),'liteplay-binding.lpmove');
+    const bindingPath=path.join(os.tmpdir(),'lp-move-binding-'+Date.now()+'.lpmove');
+    await download.saveAs(bindingPath);
+    const binding=JSON.parse(fs.readFileSync(bindingPath,'utf8'));
+    assert.ok(binding.enrollment&&binding.secret&&binding.fingerprint);
+    assert.equal(await page.evaluate(s=>document.body.innerText.includes(s),binding.secret),false);
+    fs.unlinkSync(bindingPath);
+    // 待兑换可见并可作废。
+    await page.waitForSelector('#moveEnrollments button[data-enrollment]');
+    assert.match(await page.textContent('#moveEnrollments'),/公司电脑/);
+    await page.click('#moveEnrollments button[data-enrollment]');
+    await page.waitForSelector('#moveEnrollments button[data-enrollment]',{state:'detached'});
+    // 接收队列与清理暂存空状态。
+    assert.match(await page.textContent('#moveBatches'),/暂无接收批次/);
+    assert.match(await page.textContent('#moveStaging'),/没有需要清理的暂存/);
+    // 媒体刷新与停止接收。
+    await page.click('#moveScan');
+    await page.waitForFunction(()=>document.querySelector('#moveScanHint').textContent.length>0);
+    await page.click('#stopMove');
+    await page.waitForFunction(()=>document.querySelector('#moveState').textContent==='已关闭');
+    await shot('panel-move');
     await page.goto(url+'/admin');
     assert.equal(page.url(),url+'/');
     await page.waitForSelector('#dashboard');
@@ -85,6 +124,7 @@ async function run(){
       await shot('library-'+width);
       await visit('remote');
       await shot('remote-'+width);
+      assert.equal(await page.isVisible('#moveCard'),true);
       await visit('settings');
       await shot('settings-'+width);
       await page.click('#systemTabs a[href="#disk"]');

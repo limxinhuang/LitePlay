@@ -1,5 +1,5 @@
 # 开发交接
-最新进度见文末 M20 阶段 D（搬移删除闸门，D01–D18 确定性测试通过；真实第二客户端并发写与真实中转待实机）。播放最近可运行版本仍为 M19：Android 0.8.3 将 0.8.2 的分段缓存用于家庭加密直连，沿用服务端 1601，待实机验证。见[家庭直连和远程原片缓冲](docs/RELAY.md)。
+最新进度见文末 M20 阶段 E 第一部分（E1 宿主服务 + E2 Flutter 管理器 + E3 管理页搬移卡片，测试通过；E4 树莓派助手生命周期与 E5 运维文档/签名升级包未做）。播放最近可运行版本仍为 M19：Android 0.8.3 将 0.8.2 的分段缓存用于家庭加密直连，沿用服务端 1601，待实机验证。见[家庭直连和远程原片缓冲](docs/RELAY.md)。
 
 M1 至 M4 代码已交付。用户已用上一阶段家庭测试包在 2015 年 MacBook Air（macOS 12.x）和手机上验证样本播放、进度拖动及断点续播。M5 已实现 macOS 客户端工程、Intel Mac 服务端部署示例、外接盘重连和稳定性测试。默认只监听本机。Mac 原生构建、真实挂载、登录启动及整夜运行仍待验收，见 [Mac 指南](docs/MACOS.md)。电视旧版已安装并配对，用户反馈进入媒体库后方向键无响应。Android 0.5.1 已调整电视目录焦点，待电视复测。用户确认手机亮度和进度拖动正常。0.5.2 已将手机右侧纵滑改为直接调节系统媒体音量。用户反馈播放过程中会自动息屏，0.5.3 已启用 Android 播放亮屏，待实机复测。iPad Safari 尚待实测反馈。
 
@@ -599,3 +599,45 @@ HTTP 测试覆盖子目录、未知 ID、越界路径、完整 GET、HEAD、首�
 ### 下一步
 
 - 阶段 E：可运维交付（SCM 服务模式+命名管道 SID 鉴权、Flutter 搬移界面、管理页搬移卡片、agent.py 助手生命周期、签名升级包构建号 2001、回退说明）。F 中转迁移需公司授权，不在本轮范围。
+
+## 2026-12-28 · M20 阶段 E 第一部分（E1 宿主 + E2 管理器 + E3 管理页；E4/E5 未做）
+
+### 交付
+
+- **E1 movehost 宿主包**（`server/internal/movehost/`，19 项测试）：portable 协议/宿主核心（4 字节大端分帧、1 MiB 上限、严格 JSON、18 操作、预览 10 分钟 TTL、confirm 一次性幂等、4096 事件环+gap 提示）＋ Windows 命名管道（`PIPE_REJECT_REMOTE_CLIENTS`、每消息 SID 复核、`ImpersonateNamedPipeClient` 调用者权限包裹文件操作、令牌链复制独立寿命）＋ SCM 服务（默认 LocalService 低权限、手动启动、安装/卸载须 `-yes`、卸载保留数据目录）＋ 单实例独占锁（进程死亡自动释放）。当前用户模式（LocalAppData）与服务模式（ProgramData）共用引擎与串行队列。CLI 新增 `serve/host-info/service-install/uninstall/start/stop/status`。
+- **E2 move_ui Flutter 管理器**（独立于播放客户端构建）：原始 dart:ffi 命名管道客户端（阻塞 I/O 在 Isolate，不阻塞 UI）、GetOpenFileNameW 多选文件选择器、绑定导入/指纹核对/兑换、授权目录浏览、预览与搬移确认（设计原文文案、三出口）、任务暂停/继续/取消、清理三计数与重试/永久保留、宽屏分栏/窄屏标签页。依赖全部来自本地缓存（ffi 2.2.0、material_ui 1.14.0），离线可解析。
+- **E3 管理页视频搬移卡片**（远程播放页下，文件共享页跳转链接）：默认开关+依赖项逐项显示、搬入范围/最大速率/本月搬移额度（与播放上限分开）/播放优先、绑定签发（仅下载不回显秘密）/作废/设备撤销、接收队列聚合（默认隐藏片名目录，管理员按需展开）、清理暂存（未提交暂存+过期保护副本，归属可证才清理）、媒体刷新。服务端新增 `movesink.AdminBatches/AdminBatchDetail` 与 `move-batch` 管理端点（沿用会话+防跨站）。
+
+### 实际验证
+
+| 命令 | 结果 |
+| --- | --- |
+| `go test ./...`（含 E3 改动，空闲负载） | 全部通过：server 55.0s、movesink 36.4s，movehost/moveproto/movesource/movetest/relay 通过（缓存） |
+| movehost 包 19 项（portable 12 + Windows 7：管道允许/拒绝/首实例/SID 模拟/Runner 停止/服务处理器/搬移+只读拒绝） | 通过 |
+| `CGO_ENABLED=1 CC=clang go test -race ./internal/movehost/`；`-race -run TestMoveAdmin .` | 4.4s / 4.5s，无竞态报告 |
+| `flutter analyze --no-pub`（move_ui） | No issues found |
+| `LITEPLAY_MOVE_BIN=<临时>/liteplay-move.exe flutter test --no-pub` | 16 项全过：widget 9（确认文案/三计数/禁用态/窄屏/绑定面板/版本拒绝）+ 文件选择器 5（parseMultiSelect、OPENFILENAMEW x64=152 字节）+ 管道集成 2（Dart↔Go 真实命名管道 hello/tasks/events/未绑定 status 报错/关闭后拒绝） |
+| `LITEPLAY_BROWSER_TEST=1 NODE_PATH=<复用 playwright> go test -run TestHostBrowser` | 通过 13.0s：搬移卡片默认关闭→启用→额度独立→绑定下载（秘密不回显断言）→作废→队列/暂存空态→媒体刷新→停止接收；375/320/768 窄屏无横向溢出 |
+| `GOOS=linux GOARCH=arm64`、`GOOS=darwin GOARCH=arm64`、`GOOS=windows GOARCH=amd64` `go build ./...` + `go vet ./...` | 均通过 |
+| CLI 冒烟（临时目录） | host-info 发现信息正常、host.json 无秘密、第二实例独占锁拒绝、serve 当前用户模式启动正常 |
+| `flutter build windows --no-pub` | 失败："Unable to find suitable Visual Studio toolchain"——本机未装 VS Build Tools，如实标记待实机，不冒充已构建 |
+
+### 失败与修复
+
+- 全量回归首跑（与 Flutter 测试并行）TestRunnerStop/TestCleanupFailedRetry 超时，movesink 包 288s（正常约 25s）：判定并行负载干扰；空闲复跑 movehost 2.1s、movesink 23.8s 通过，含 E3 的全量回归全绿。
+- E1：ImpersonateNamedPipeClient 要求先读客户端消息→Accept 预读首帧移交宿主；拒绝路径写应答死锁→只断开；OpenThreadToken 需 TOKEN_DUPLICATE；挂起 ReadFile 时跨线程 CloseHandle 死锁→重叠 I/O+100ms 关闭自检+CancelIoEx，Close 只 shutdown+唤醒自拨号。
+- E2：`Isolate` 未定义→补 dart:isolate；此 Flutter 版本弃用 flutter/material→改用官方 material_ui；Isolate.run 闭包经上下文链捕获 this（含 Future，不可发送）→静态辅助方法只捕获句柄与帧；ListTile 在 ColoredBox 内断言→面板改 Material；窄屏测试 Tab 与面板标题同名重复匹配→descendant 查找。
+- E3：admin.css 对全部 `a` 设 white-space:nowrap，窄屏跳转链接横向溢出→`.formCard p a` 允许换行；movesink 单连接池嵌套查询会占满连接→AdminBatches 先关闭行集再逐批统计清理计数。
+
+### 实机待测与限制
+
+- 真实第二 Windows 账户管道 ACL 拒绝（A08）、服务安装/账户隔离（A09/A10）、DPAPI 跨用户：本机 SCM 访问受限（service-status Access denied），服务命令面向获准管理员的测试机。
+- Windows 桌面构建需 VS Build Tools；move_ui 实机 UI、125%/150% 缩放与键盘操作（E08）待实机。
+- 真实第二 SMB 客户端并发写（D07）、真实中转 7099 全链路、大文件搬移+删除组合、树莓派真实换盘仍未测。
+- 未接触真实媒体、线上中转、树莓派或公司服务器；未安装服务、未改防火墙/路由器/系统服务。测试仅用临时目录与合成数据。
+
+### 下一步
+
+- E4：agent.py 接收助手生命周期（切盘/卸载/回退/重启前停止接收、安全停点）+ build-appliance.py 构建号 2001 待签产物与 SHA-256 清单（无私钥不冒充签名包）+ test-host.py 扩展。
+- E5：运维/回退文档（Windows 两模式安装/权限/升级/暂停/卸载/日志、Pi 签名升级与回退）+ 全量回归矩阵 + 阶段 E 汇总提交。
+- F 中转迁移需公司授权，不做。

@@ -463,3 +463,97 @@ func TestMoveScopeChange(t *testing.T) {
 	}
 	tree.VerifyOutside(t)
 }
+
+// E3：管理页接收队列聚合与按需展开。聚合默认不含片名与目录路径；
+// 展开需要登录；未知批次与缺参被拒绝。
+func TestMoveAdminBatchViews(t *testing.T) {
+	a, m, tree := moveFixture(t)
+	cookie := adminLogin(t, a)
+	// 初始队列为空。
+	w := adminCall(t, a, "GET", "move-status", "", cookie)
+	if w.Code != 200 {
+		t.Fatalf("状态 %d %s", w.Code, w.Body)
+	}
+	var st struct {
+		Batches []movesink.AdminBatch `json:"batches"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Batches) != 0 {
+		t.Fatalf("初始队列应为空 %+v", st.Batches)
+	}
+	// 登记一台搬移设备并冻结一份清单。
+	e, secret, _ := m.sink.CreateEnrollment("电脑", "", 10*time.Minute)
+	token := randomToken()
+	digest := sha256.Sum256([]byte(token))
+	deviceID := randomDeviceID()
+	if _, err := m.sink.Enroll(e.ID, secret, deviceID, "电脑", digest[:]); err != nil {
+		t.Fatal(err)
+	}
+	dirID := m.sink.ScopeID()
+	data := movetest.Bytes(7, 2048)
+	batchID := randomDeviceID()
+	mf := moveproto.Manifest{Protocol: moveproto.Version, BatchID: batchID, VolumeID: m.sink.VolumeID(), DirID: dirID,
+		Files: []moveproto.ManifestFile{{FileID: randomDeviceID(), Name: "样本.mp4", Size: int64(len(data)), SHA256: movetest.Checksum(data), Order: 0}}}
+	raw, err := mf.CanonicalBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mdigest, err := mf.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pf, err := m.sink.Preflight(deviceID, dirID, mf.Files, "copy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.sink.CreateBatch(deviceID, dirID, raw, mdigest, pf.PreflightID, "copy"); err != nil {
+		t.Fatal(err)
+	}
+	// 聚合视图：有批次与设备别名，不含片名。
+	w = adminCall(t, a, "GET", "move-status", "", cookie)
+	if w.Code != 200 {
+		t.Fatalf("状态 %d %s", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), "样本.mp4") {
+		t.Fatal("聚合视图不应包含片名")
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Batches) != 1 {
+		t.Fatalf("批次数 %d", len(st.Batches))
+	}
+	b := st.Batches[0]
+	if b.ID != batchID || b.DeviceAlias != "电脑" || b.Files != 1 || b.TotalBytes != 2048 || b.State != moveproto.StateQueued {
+		t.Fatalf("聚合内容 %+v", b)
+	}
+	// 展开详情：相对目录与文件进度。
+	body, _ := json.Marshal(map[string]any{"batch": batchID})
+	w = adminCall(t, a, "POST", "move-batch", string(body), cookie)
+	if w.Code != 200 {
+		t.Fatalf("详情 %d %s", w.Code, w.Body)
+	}
+	var det struct {
+		Batch movesink.AdminBatchDetail `json:"batch"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &det); err != nil {
+		t.Fatal(err)
+	}
+	if det.Batch.DirPath != "." || len(det.Batch.Files) != 1 || det.Batch.Files[0].Name != "样本.mp4" || det.Batch.Files[0].Size != 2048 {
+		t.Fatalf("详情内容 %+v", det.Batch)
+	}
+	// 未知批次 404；缺参 400；未登录 401。
+	unknown, _ := json.Marshal(map[string]any{"batch": randomDeviceID()})
+	if w := adminCall(t, a, "POST", "move-batch", string(unknown), cookie); w.Code != 404 {
+		t.Fatalf("未知批次 %d", w.Code)
+	}
+	if w := adminCall(t, a, "POST", "move-batch", `{}`, cookie); w.Code != 400 {
+		t.Fatalf("缺参 %d", w.Code)
+	}
+	if w := adminCall(t, a, "POST", "move-batch", string(body), nil); w.Code != 401 {
+		t.Fatalf("未登录 %d", w.Code)
+	}
+	tree.VerifyOutside(t)
+}

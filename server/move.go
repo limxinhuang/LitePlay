@@ -519,6 +519,10 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 		m.mu.Unlock()
 		devices, _ := m.sink.Devices()
 		enrollments, _ := m.sink.Enrollments()
+		batches, _ := m.sink.AdminBatches()
+		if batches == nil {
+			batches = []movesink.AdminBatch{}
+		}
 		overview := m.sink.Overview()
 		month, used, reserved, limit := m.sink.QuotaOverview()
 		reply(w, 200, map[string]any{
@@ -526,7 +530,7 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 			"instance": m.sink.Instance(), "volumeId": m.sink.VolumeID(),
 			"epoch": m.sink.Epoch(), "scopeId": m.sink.ScopeID(),
 			"writable": m.sink.Writable(), "freeBytes": overview.FreeBytes,
-			"devices": devices, "enrollments": enrollments,
+			"devices": devices, "enrollments": enrollments, "batches": batches,
 			"relayBound": m.relayBinding() != nil,
 			"quota":      map[string]any{"month": month, "used": used, "reserved": reserved, "limit": limit},
 		})
@@ -609,6 +613,19 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 			return
 		}
 		w.WriteHeader(204)
+	case "move-batch":
+		// 已登录管理员主动展开本地详情：相对目录与文件进度。
+		if req.Batch == "" {
+			fail(w, 400)
+			return
+		}
+		d, err := m.sink.AdminBatchDetail(req.Batch)
+		if err != nil {
+			status, _, _ := moveMapErr(err)
+			fail(w, status)
+			return
+		}
+		reply(w, 200, map[string]any{"batch": d})
 	case "move-maintenance":
 		// 仅允许核对与清理明确归属的未提交暂存，或释放已过保留期的保护副本；
 		// 不能传任意文件路径。
