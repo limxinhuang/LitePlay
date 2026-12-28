@@ -304,6 +304,8 @@ func (e *Engine) PutChunk(batchID, fileID, epoch string, offset int64, data []by
 	req.Header.Set(moveproto.HeaderOffset, fmt.Sprintf("%d", offset))
 	req.Header.Set(moveproto.HeaderLength, fmt.Sprintf("%d", len(data)))
 	req.Header.Set(moveproto.HeaderSHA256, digest)
+	// 先让接收方检查播放优先、额度和偏移，再发大块数据。
+	req.Header.Set("Expect", "100-continue")
 	req.ContentLength = int64(len(data))
 	resp, err := client.Do(req)
 	if err != nil {
@@ -534,9 +536,9 @@ func (e *Engine) uploadFile(ctx context.Context, t *Task, f *SourceFile, epoch s
 			switch pe.Code {
 			case moveproto.Revoked, moveproto.AuthExpired, moveproto.PinChanged, moveproto.Denied,
 				moveproto.VolumeChanged, moveproto.DirChanged, moveproto.SourceChanged, moveproto.ManifestConflict,
-				moveproto.HashMismatch, moveproto.Invalid:
+				moveproto.HashMismatch, moveproto.Invalid, moveproto.Quota:
 				return err
-			case moveproto.PlaybackBusy, moveproto.Busy, moveproto.Quota, moveproto.Retryable, moveproto.OffsetConflict:
+			case moveproto.PlaybackBusy, moveproto.Busy, moveproto.Retryable, moveproto.OffsetConflict:
 				wait := backoff
 				if pe.RetryAfterMs > 0 {
 					wait = time.Duration(pe.RetryAfterMs) * time.Millisecond

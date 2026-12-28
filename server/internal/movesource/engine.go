@@ -209,8 +209,9 @@ func (e *Engine) client() (*http.Client, string, error) {
 	roots := x509.NewCertPool()
 	roots.AddCert(cert)
 	tr := &http.Transport{
-		TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: st.Binding.RelayHost, MinVersion: tls.VersionTLS13},
-		IdleConnTimeout: 45 * time.Second, MaxIdleConnsPerHost: 1, MaxConnsPerHost: 2,
+		TLSClientConfig:       &tls.Config{RootCAs: roots, ServerName: st.Binding.RelayHost, MinVersion: tls.VersionTLS13},
+		ExpectContinueTimeout: 3 * time.Second,
+		IdleConnTimeout:       45 * time.Second, MaxIdleConnsPerHost: 1, MaxConnsPerHost: 2,
 	}
 	p.base, p.host, p.cert, p.pin = base, b.RelayHost, b.Certificate, b.Fingerprint
 	p.client = &http.Client{Transport: tr, Timeout: 30 * time.Second,

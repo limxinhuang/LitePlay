@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:liteplay_move_ui/app_state.dart';
 import 'package:liteplay_move_ui/home_page.dart';
+import 'package:liteplay_move_ui/service_dialog.dart';
 import 'package:liteplay_move_ui/file_picker.dart';
 import 'package:liteplay_move_ui/host_api.dart';
 
@@ -38,6 +39,8 @@ class FakeHost implements MoveHostClient {
   int cleanupDeleted = 1;
   int cleanupRetained = 1;
   int cleanupUnknown = 0;
+  String? recorded;
+  bool paginate = false;
 
   Map<String, dynamic> bindingJson({bool? enrolledOverride}) => {
         'binding': {
@@ -112,7 +115,7 @@ class FakeHost implements MoveHostClient {
         'entries': [
           {'dirId': 'dir-2', 'name': '剧集'},
         ],
-        'nextCursor': '',
+        'nextCursor': paginate && cursor.isEmpty ? 'next' : '',
       });
 
   @override
@@ -188,7 +191,7 @@ class FakeHost implements MoveHostClient {
         'unknown': cleanupUnknown,
         'items': [
           {'fileId': 'f1', 'name': 'a.mp4', 'result': 'deleted', 'detail': ''},
-          {'fileId': 'f2', 'name': 'b.mkv', 'result': 'kept', 'detail': '文件被占用'},
+          {'fileId': 'f2', 'name': 'b.mkv', 'result': cleanupUnknown > 0 ? 'unknown' : 'kept', 'detail': '文件被占用'},
         ],
       });
 
@@ -217,8 +220,11 @@ class FakeHost implements MoveHostClient {
   }
 
   @override
-  Future<CleanupReport> cleanupConfirm(String batchId, String fileId, String result) async =>
-      cleanupStatus(batchId);
+  Future<CleanupReport> cleanupConfirm(String batchId, String fileId, String result) async {
+    recorded = '$fileId/$result';
+    cleanupUnknown = 0;
+    return cleanupStatus(batchId);
+  }
 
   @override
   Future<(List<HostEvent>, int)> events(int since) async =>
@@ -373,6 +379,62 @@ void main() {
     // 未选文件时预览禁用。
     final previewBtn = tester.widget<FilledButton>(find.byKey(const Key('preview-button')));
     expect(previewBtn.onPressed, isNull);
+    await teardownHome(tester, state);
+  });
+
+  testWidgets('服务变更先确认，取消不触发系统操作', (tester) async {
+    final calls = <ServiceAction>[];
+    await tester.pumpWidget(MaterialApp(home: ServiceDialog(execute: (action) async {
+      calls.add(action);
+      return '完成';
+    })));
+    await tester.tap(find.text('安装并设为开机启动'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(calls, isEmpty);
+    await tester.tap(find.text('安装并设为开机启动'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认执行'));
+    await tester.pumpAndSettle();
+    expect(calls.single.args, ['service-install', '-yes', '-auto']);
+  });
+
+  testWidgets('切换目标后旧清单不可提交，分页仍在原授权目录', (tester) async {
+    final fake = enrolledFake()..paginate = true;
+    final state = await pumpHome(tester, fake);
+    await state.openDirs();
+    await state.loadMoreDirs();
+    expect(state.page!.nextCursor, isEmpty);
+    expect(state.page!.entries, hasLength(2));
+    state.addSelected(['video.mp4']);
+    await state.makePreview();
+    expect(state.preview, isNotNull);
+    await state.openDirs(dirId: 'dir-2');
+    expect(state.preview, isNull);
+    expect(await state.confirmPreview(), isNull);
+    expect(fake.confirmCalls, 0);
+    await teardownHome(tester, state);
+  });
+
+  testWidgets('未知项可退出核对或单独记为保留，不触发删除重试', (tester) async {
+    final fake = enrolledFake()..cleanupUnknown = 1;
+    fake.taskList = [TaskInfo.fromJson({
+      'batchId': 'batch-0001', 'mode': 'move', 'state': 'done',
+      'totalBytes': 2048, 'fileCount': 2,
+    })];
+    final state = await pumpHome(tester, fake);
+    await tester.tap(find.byKey(const Key('cleanup-batch-0001')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('cleanup-retry')), findsNothing);
+    for (final exit in [true, false]) {
+      await tester.tap(find.byKey(const Key('reconcile-f2')));
+      await tester.pumpAndSettle();
+      await tester.tap(exit ? find.text('暂不确定') : find.byKey(const Key('record-kept')));
+      await tester.pumpAndSettle();
+      expect(fake.recorded, exit ? isNull : equals('f2/kept'));
+    }
+    expect(fake.retryCalls, 0);
     await teardownHome(tester, state);
   });
 

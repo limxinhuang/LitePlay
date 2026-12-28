@@ -26,7 +26,7 @@ final _writeFile = _k32.lookupFunction<
     Int32 Function(IntPtr, Pointer<Uint8>, Uint32, Pointer<Uint32>, Pointer<Void>),
     int Function(int, Pointer<Uint8>, int, Pointer<Uint32>, Pointer<Void>)>('WriteFile');
 final _closeHandle = _k32.lookupFunction<Int32 Function(IntPtr), int Function(int)>('CloseHandle');
-final _getLastError = _k32.lookupFunction<Uint32 Function(), int Function()>('GetLastError');
+final _getLastError = _k32.lookupFunction<Uint32 Function(), int Function()>('GetLastError', isLeaf: true);
 
 const _genericRead = 0x80000000;
 const _genericWrite = 0x40000000;
@@ -122,22 +122,35 @@ class PipeMoveHostClient implements MoveHostClient {
 
   /// 连接宿主。dataDirs 为空用默认目录；pipeName 可显式指定（测试）。
   static Future<PipeMoveHostClient> connect({List<String>? dataDirs, String? pipeName}) async {
-    final name = pipeName ?? discoverPipe(dataDirs ?? defaultDataDirs());
-    if (name == null) {
-      throw HostException('CONNECT', '未发现搬移宿主。请先用 liteplay-move serve 启动。');
-    }
-    final handle = await Isolate.run(() {
-      final p = name.toNativeUtf16();
-      try {
-        return _createFileW(p, _genericRead | _genericWrite, 0, nullptr, _openExisting, 0, 0);
-      } finally {
-        calloc.free(p);
+    final names = pipeName != null
+        ? [pipeName]
+        : (dataDirs ?? defaultDataDirs())
+            .map((dir) => discoverPipe([dir]))
+            .whereType<String>()
+            .toSet();
+    for (final name in names) {
+      if (!RegExp(r'^\\\\\.\\pipe\\liteplay-move-[0-9a-f]{8}$').hasMatch(name)) continue;
+      final (handle, error) = await Isolate.run(() {
+        final p = name.toNativeUtf16();
+        try {
+          // 先解析 FFI 函数。首次加载符号会覆盖线程的 Win32 错误码。
+          final lastError = _getLastError;
+          lastError();
+          final h = _createFileW(p, _genericRead | _genericWrite, 0, nullptr, _openExisting, 0, 0);
+          return (h, lastError());
+        } finally {
+          calloc.free(p);
+        }
+      });
+      if (handle != _invalidHandle && handle != 0) {
+        return PipeMoveHostClient._(handle, name);
       }
-    });
-    if (handle == _invalidHandle || handle == 0) {
-      throw HostException('CONNECT', '无法连接搬移宿主（管道拒绝或不存在）。请确认宿主以同一用户身份运行。');
+      // 普通后台退出后可能留下旧 host.json。只在管道不存在时尝试服务模式。
+      if (error != 2 && error != 3) {
+        throw HostException('CONNECT', '管道忙或拒绝访问（系统错误 $error），请确认运行模式和当前账户。');
+      }
     }
-    return PipeMoveHostClient._(handle, name);
+    throw HostException('CONNECT', '没有找到正在运行的后台。请打开 Start-Move.cmd 或启动已安装的服务。');
   }
 
   Future<Map<String, dynamic>> _request(String op, [Map<String, dynamic> fields = const {}]) {

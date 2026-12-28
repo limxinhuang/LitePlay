@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -29,13 +31,14 @@ type moveBridge struct {
 	localBusy func() bool
 }
 type moveFrame struct {
-	Admin        string
-	Settings     adminMoveRequest
-	Public       *moveproto.Binding
-	Method, Path string
-	Headers      http.Header
-	Length       int64
-	Playing      bool
+	RelayIdentity string
+	Admin         string
+	Settings      adminMoveRequest
+	Public        *moveproto.Binding
+	Method, Path  string
+	Headers       http.Header
+	Length        int64
+	Playing       bool
 }
 type moveAnswer struct {
 	Status   int
@@ -164,6 +167,26 @@ func (b *moveBridge) exchange(q moveFrame, body io.Reader) (moveAnswer, []byte, 
 	return a, data, err
 }
 
+// 仅由本机中转监督逻辑发起。外部请求无法设置 RelayIdentity。
+func (m *moveService) bindRelay(broker, origin []byte) error {
+	digest := sha256.New()
+	digest.Write(broker)
+	digest.Write(origin)
+	key := hex.EncodeToString(digest.Sum(nil))
+	if m.bridge == nil {
+		return m.sink.BindRelay(key)
+	}
+	b := m.bridge
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	a, _, err := b.exchange(moveFrame{RelayIdentity: key}, http.NoBody)
+	if err != nil || a.Status != 204 {
+		b.close()
+		return errMoveFrame
+	}
+	return nil
+}
+
 func (m *moveService) forward(w http.ResponseWriter, r *http.Request, op string, req adminMoveRequest) {
 	b := m.bridge
 	q := moveFrame{Admin: op, Settings: req}
@@ -289,6 +312,11 @@ func serveMoveBridge(c net.Conn, m *moveService, valid func() bool) error {
 		playing.Store(q.Playing)
 		w := &moveReply{headers: make(http.Header), status: 200}
 		switch {
+		case q.RelayIdentity != "":
+			if err := m.sink.BindRelay(q.RelayIdentity); err != nil {
+				return err
+			}
+			w.status = 204
 		case q.Admin != "":
 			m.public = q.Public
 			gate.moveAdmin(w, &http.Request{}, q.Admin, q.Settings)

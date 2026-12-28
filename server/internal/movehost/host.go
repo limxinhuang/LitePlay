@@ -34,6 +34,7 @@ type Host struct {
 	ServiceIdent string // 服务模式运行身份描述
 	Build        string
 
+	bindingMu sync.RWMutex
 	mu        sync.Mutex
 	previews  map[string]*preview
 	jobs      map[string]*job
@@ -159,6 +160,24 @@ func (h *Host) Serve(conn Conn, caller Caller) {
 }
 
 func (h *Host) dispatch(req *Request, caller Caller) *Response {
+	// 绑定变更与准备、确认、排队互斥，防止旧清单发往新设备。
+	switch req.Op {
+	case "import", "forget", "enroll":
+		h.bindingMu.Lock()
+		defer h.bindingMu.Unlock()
+		h.mu.Lock()
+		for _, j := range h.jobs {
+			if j.state == "running" || j.state == "queued" {
+				h.mu.Unlock()
+				return failResp(req.RequestID, CodeBusy, "请先等待任务结束或停止任务再更换绑定")
+			}
+		}
+		clear(h.previews)
+		h.mu.Unlock()
+	default:
+		h.bindingMu.RLock()
+		defer h.bindingMu.RUnlock()
+	}
 	switch req.Op {
 	case "hello":
 		return h.opHello(req)

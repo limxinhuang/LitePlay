@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'app_state.dart';
 import 'file_picker.dart';
 import 'host_api.dart';
+import 'service_dialog.dart';
 
 const background = Color(0xfff3f7ff);
 const panel = Colors.white;
@@ -60,6 +61,27 @@ class _HomePageState extends State<HomePage> {
         backgroundColor: panel,
         foregroundColor: textInk,
         actions: [
+          IconButton(
+            tooltip: 'Windows 后台服务',
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: () => showDialog<void>(context: context, builder: (_) => const ServiceDialog()),
+          ),
+          if (s.connected)
+            IconButton(
+              tooltip: '更换绑定',
+              icon: const Icon(Icons.swap_horiz),
+              onPressed: s.busy ? null : () async {
+                final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+                  title: const Text('更换搬移绑定？'),
+                  content: const Text('将移除本机搬移凭据，保留媒体和历史任务。请先核对未完成的批次，并在管理中心撤销旧电脑授权。更换后需要重新导入绑定文件。'),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+                    FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('移除本机绑定')),
+                  ],
+                ));
+                if (ok == true && mounted) await s.forget();
+              },
+            ),
           if (s.connected)
             TextButton.icon(
               key: const Key('disconnect'),
@@ -364,7 +386,11 @@ class _HomeDisk extends StatelessWidget {
           Wrap(key: const Key('breadcrumb'), spacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
             for (var i = 0; i < page.breadcrumb.length; i++) ...[
               if (i > 0) const Icon(Icons.chevron_right, size: 16, color: muted),
-              Text(page.breadcrumb[i].name, style: const TextStyle(color: textInk)),
+              TextButton(
+                onPressed: state.busy || i == page.breadcrumb.length - 1
+                    ? null : () => state.openDirs(dirId: page.breadcrumb[i].dirId),
+                child: Text(page.breadcrumb[i].name, style: const TextStyle(color: textInk)),
+              ),
             ],
           ]),
           const SizedBox(height: 4),
@@ -375,8 +401,15 @@ class _HomeDisk extends StatelessWidget {
                 ? const Center(child: Text('（无子目录，可直接作为目标）', style: TextStyle(color: muted)))
                 : ListView.builder(
                     key: const Key('dir-list'),
-                    itemCount: page.entries.length,
+                    itemCount: page.entries.length + (page.nextCursor.isEmpty ? 0 : 1),
                     itemBuilder: (context, i) {
+                      if (i == page.entries.length) {
+                        return TextButton.icon(
+                          onPressed: state.busy ? null : state.loadMoreDirs,
+                          icon: const Icon(Icons.expand_more),
+                          label: const Text('加载更多目录'),
+                        );
+                      }
                       final en = page.entries[i];
                       return ListTile(
                         dense: true,
@@ -626,6 +659,28 @@ class _TaskTile extends StatelessWidget {
     );
   }
 
+  Future<void> _reconcile(BuildContext context, CleanupItem item) async {
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('核对原件状态'),
+        scrollable: true,
+        content: Text('文件「${item.name}」的清理结果未知。请先核对 Windows 原件和硬盘上的副本。仅凭原路径为空无法确认删除。此处只记录核对结果，不会删除文件。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('暂不确定')),
+          TextButton(key: const Key('record-kept'), onPressed: () => Navigator.pop(ctx, 'kept'), child: const Text('确认已保留')),
+          TextButton(key: const Key('record-deleted'), onPressed: () => Navigator.pop(ctx, 'deleted'), child: const Text('确认已删除')),
+        ],
+      ),
+    );
+    if (result == null || !context.mounted) return;
+    final updated = await state.cleanupConfirm(task.batchId, item.fileId, result);
+    if (context.mounted) Navigator.pop(context);
+    if (updated != null && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('核对结果已记录，尚有 ${updated.unknown} 项待核对。')));
+    }
+  }
+
   Future<void> _showCleanup(BuildContext context) async {
     final rep = await state.cleanupStatus(task.batchId);
     if (rep == null || !context.mounted) return;
@@ -644,11 +699,18 @@ class _TaskTile extends StatelessWidget {
             Text('已清理 ${rep.deleted} · 保留 ${rep.retained} · 未知 ${rep.unknown}',
                 key: const Key('cleanup-summary')),
             const SizedBox(height: 8),
-            for (final it in rep.items)
+            for (final it in rep.items) ...[
               Text('${it.name}：${it.result}${it.detail.isEmpty ? '' : '（${it.detail}）'}',
                   style: const TextStyle(fontSize: 13)),
+              if (it.result == 'unknown' && !running)
+                OutlinedButton(
+                  key: Key('reconcile-${it.fileId}'),
+                  onPressed: () => _reconcile(context, it),
+                  child: const Text('核对原件状态'),
+                ),
+            ],
             if (rep.state=='kept') const Text('已选择永久保留，不会再自动清理。'),
-            if (rep.unknown>0) const Text('存在结果不明的文件。请核对两端原件后再用 cleanup-confirm 对账。'),
+            if (rep.unknown>0) const Text('存在结果不明的文件，核对后方可重试。'),
             if (running) const Text('正在核验或清理。停止后将保留未处理的原件。'),
             if (!terminal && !running && rep.unknown==0) ...[
               const SizedBox(height: 8),

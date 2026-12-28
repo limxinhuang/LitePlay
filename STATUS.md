@@ -1,5 +1,5 @@
 # 开发交接
-最新进度见文末 M20 接手记录。已修复 E3 复核中的清理、配置、计量和退出问题，补齐常驻版接收助手与 2001 测试包。当前仅供隔离测试，未做真实设备的搬移验收。请先阅读[搬移与回退指南](docs/MOVE_OPERATIONS.md)。播放器沿用 M19 Android 0.8.3，生产服务未改动。
+最新进度见文末 2002 迁移候选记录。已完成本机中转切换与回退演练。只供隔离测试，未切换公司服务器或树莓派。[操作指南](docs/MOVE_OPERATIONS.md) · [验收证据](docs/MOVE_2002_CHECKS.md) · [迁移步骤](docs/MOVE_MIGRATION.md)。
 
 M1 至 M4 代码已交付。用户已用上一阶段家庭测试包在 2015 年 MacBook Air（macOS 12.x）和手机上验证样本播放、进度拖动及断点续播。M5 已实现 macOS 客户端工程、Intel Mac 服务端部署示例、外接盘重连和稳定性测试。默认只监听本机。Mac 原生构建、真实挂载、登录启动及整夜运行仍待验收，见 [Mac 指南](docs/MACOS.md)。电视旧版已安装并配对，用户反馈进入媒体库后方向键无响应。Android 0.5.1 已调整电视目录焦点，待电视复测。用户确认手机亮度和进度拖动正常。0.5.2 已将手机右侧纵滑改为直接调节系统媒体音量。用户反馈播放过程中会自动息屏，0.5.3 已启用 Android 播放亮屏，待实机复测。iPad Safari 尚待实测反馈。
 
@@ -685,3 +685,25 @@ Windows amd64，PowerShell 7.7.0，Go 1.26.12，Flutter 3.50.4，Dart 3.14.4，L
 ### 未验收项和下一步
 
 仅允许隔离测试。先在备用盘验证真实 ARM64 助手启动、只读播放器、旧客户端和绑定，再用“仅复制”核验内容、断网续传和播放优先。真实双账户、SCM 注销重启、第二个 SMB 客户端、拔盘换盘、断电注入、跨月额度、慢链路矩阵、大文件和长时播放待测。完成独立删除阻断验收前不要用真实原件做搬移。未执行阶段 F 或公司服务器变更。
+
+## 2026-12-28　M20 构建 2002 与测试机迁移准备
+
+基于本地 11d35b5。Windows x64、PowerShell 7.7.0、Go 1.26.12、Flutter 3.50.4、Dart 3.14.4、LLVM-MinGW 20261215、WSL Ubuntu amd64。测试只用临时目录、合成数据、回环 TLS 和隔离身份。用户希望最终迁到测试机。本轮只读检查了已指定的 ssh test 主机架构、资源、专用工具与 7099 监听情况。端口当时空闲，旧中转目录及配置仍存在，不代表外网可达。未读取其凭据，未连接 prod，未启动公网中转，未改任何线上服务、路由或防火墙。
+
+### 实现
+
+- Windows 增加目录翻页、可点面包屑、目标变更后重做预览、服务管理弹窗、换绑、未知结果逐项核对。后台有排队或活动任务时拒绝换绑，清理旧预览。界面仅在用户确认后发起服务变更，测试替换命令执行器，不安装真实服务。
+- 常驻版同步中转和家庭服务两张公开证书的组合摘要。首次升级及后续换证原子撤销旧设备、待兑换绑定和目录引用，回退同样重新绑定。分块发送先等待接收端检查，超过额度暂停自动尝试并交由用户处理。账本读取失败、限额时月份回拨和预留异常均拒收。
+- 候选中转位于独立目录，沿用 7099 和原协议，不含私钥、绑定材料或地址。新增候选专用停止命令，核实进程路径、身份和 PID，使用 pidfd，明确拒绝对原部署使用该命令。详见 [迁移与回退](docs/MOVE_MIGRATION.md)。
+
+### 命令与结果
+
+- 在 server 下设置 LITEPLAY_BROWSER_TEST=1、LITEPLAY_RELAY_DART=1，执行 `go test -count=1 -timeout=300s -p 1 ./...` 和 `go vet ./...` 通过。CGO_ENABLED=1、CC=clang 下 `go test -race -count=1 -p 2 -run 'TestAudit|TestStopBeforeFirst|TestRunnerStop|TestMoveReceiverBridge|TestSettingsRestart|TestCommittedRestart|TestNarrowDevice|TestTokenFailure|TestReusePinnedClient|TestMoveRelayMigration|TestMonthQuota' . ./internal/movehost ./internal/movesink ./internal/movesource` 通过。
+- 在 server 下分别设置 LITEPLAY_MOVE_LARGE=1 运行 `go test -count=1 -timeout=18m -run '^TestMoveCopyLargeFile$' -v .`、LITEPLAY_MOVE_MATRIX=1 运行 `go test -count=1 -timeout=9m -run '^TestMoveLinkMatrix$' -v .`、LITEPLAY_MOVE_SOAK=90s 运行 `go test -count=1 -timeout=4m -run '^TestMoveCopySoak$' -v .`，全部通过。超过 4 GiB 的测试在分块预检调整前执行，12 组链路在调整后再次通过。进一步的长时测试可设置 LITEPLAY_MOVE_SOAK=8h 及 -timeout=9h。见[分组结果与限制](docs/MOVE_2002_CHECKS.md)。
+- 使用 GOOS=linux、GOARCH=arm64/amd64 分别执行 `go -C server build -trimpath -ldflags="-s -w"` 构建树莓派程序及 ./cmd/liteplay-relay。使用 `python -B deploy/linux/build-appliance.py <ARM64程序> <临时目录> 2002 --existing-key` 生成安装器和签名包。WSL 中 LITEPLAY_DIST 指向该目录执行 test-host.py 通过 7 项，deploy/relay/test-candidate.py 通过 4 项。WSL 启动提示 systemd 用户会话失败，模拟测试不使用系统服务。执行 Linux amd64 测试二进制 `-test.run '^TestMove(ReceiverBridge|RelayMigration|CopyEndToEnd)$'` 及完整 movesink 测试均通过。
+- Windows 运行 `pwsh -File move_ui/build-portable.ps1 -Destination <临时新目录>`，LITEPLAY_MOVE_BIN 指向便携包内宿主，move_ui 下 `flutter analyze --no-pub`、`flutter test --no-pub -r expanded` 最终 21 项通过。增加旧管道后备连接测试后首次误报拒绝访问，调整 Win32 错误函数解析时机，管道单测和完整测试复跑通过。解压后以临时用户目录验证后台发现和管理器进程响应；服务控制操作只运行了替身，没有安装系统服务。
+- 成品在用户 tmp/LitePlay-M20-2002，复制后所有 SHA256SUMS 校验通过。树莓派包 407ff1a67caf33858760323b1a67f931e852ce80d36588c00627d31376a61569，Windows 包 987b5986ac70c5c063a3e25095ec551074092b7e2164a8cebe85e415e96ae21d，候选中转 9e8b948782c6c98719cde54babfe0a138d49a4a0fb30068f3b3b9b5eda7d17f9。
+
+### 后续条件
+
+尚需确认公司对测试机用途、按量出站费用及维护窗口的批准和原告警复核情况。保留原中转与旧绑定，先完成 Pi 备用盘仅复制、原客户端播放、双账户与 SCM、第二个 SMB 客户端、断电换盘、8 小时持续验证，再进行授权的在线中转演练和退回验证。真实源文件删除未通过最终验收。

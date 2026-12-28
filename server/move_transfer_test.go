@@ -315,7 +315,9 @@ func TestMoveCopyLargeFile(t *testing.T) {
 	if os.Getenv("LITEPLAY_MOVE_LARGE") != "1" {
 		t.Skip("设置 LITEPLAY_MOVE_LARGE=1 启用 >4 GiB 大文件测试（需约 10 GiB 空闲磁盘）")
 	}
-	eng, _, _, meter, tree, _, _ := transferFixture(t)
+	eng, m, _, meter, tree, _, _ := transferFixture(t)
+	// 仅这个本机回环夹具不设带宽上限，否则 5 Mbps 传 4 GiB 必然超过测试超时。
+	m.sink.SetPolicy(0, 0, nil)
 	const size = int64(4<<30) + 1234567
 	p1 := filepath.Join(tree.SourceA, "大文件.mkv")
 	f, err := os.Create(p1)

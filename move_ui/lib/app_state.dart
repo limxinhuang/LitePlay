@@ -88,7 +88,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _guard(Future<void> Function() fn) async {
-    if (_client == null) return;
+    if (_client == null || busy) return;
     busy = true;
     error = '';
     notifyListeners();
@@ -133,11 +133,20 @@ class AppState extends ChangeNotifier {
       });
 
   Future<void> openDirs({String dirId = ''}) => _guard(() async {
+        preview = null;
         page = await _client!.dirs(dirId: dirId);
       });
 
-  Future<void> refreshDirs() => _guard(() async {
-        page = await _client!.dirs(dirId: page?.dirId ?? '');
+  Future<void> refreshDirs() => openDirs(dirId: page?.dirId ?? '');
+
+  Future<void> loadMoreDirs() => _guard(() async {
+        final old = page;
+        if (old == null || old.nextCursor.isEmpty) return;
+        final next = await _client!.dirs(dirId: old.dirId, cursor: old.nextCursor);
+        if (page != old || next.dirId != old.dirId || next.nextCursor == old.nextCursor) {
+          throw HostException('DIR_CHANGED', '目录已变化，请刷新后重试');
+        }
+        page = DirPage.append(old, next);
       });
 
   void setMode(String m) {
@@ -164,13 +173,26 @@ class AppState extends ChangeNotifier {
         if (selected.isEmpty || page == null) {
           throw HostException('BAD_REQUEST', '请先选择文件与目标目录');
         }
-        preview = await _client!.preview(selected, page!.dirId, mode);
+        preview = null;
+        final paths = List<String>.of(selected);
+        final target = page!.dirId;
+        final chosen = mode;
+        final draft = await _client!.preview(paths, target, chosen);
+        if (page?.dirId != target || !listEquals(paths, selected) ||
+            draft.dirId != target || draft.mode != chosen || mode != chosen) {
+          throw HostException('STALE', '选择已变化，请重新预览');
+        }
+        preview = draft;
       });
 
   Future<TaskInfo?> confirmPreview() async {
     TaskInfo? task;
     await _guard(() async {
-      if (preview == null) throw HostException('BAD_REQUEST', '请先预览清单');
+      if (preview == null || preview!.dirId != page?.dirId || preview!.mode != mode ||
+            (mode == 'move' && (!canMove || !preview!.canMove))) {
+          preview = null;
+          throw HostException('BAD_REQUEST', '请重新核对目标和预览清单');
+        }
       task = await _client!.confirm(preview!);
       preview = null;
       selected = [];
@@ -238,13 +260,21 @@ class AppState extends ChangeNotifier {
   Future<CleanupReport?> cleanupConfirm(String batchId, String fileId, String result) async {
     CleanupReport? rep;
     await _guard(() async {
-      rep = await _client!.cleanupConfirm(batchId, fileId, result);
+      final updated = await _client!.cleanupConfirm(batchId, fileId, result);
+      rep = updated;
+      progress.putIfAbsent(batchId, () => BatchProgress())
+        ..deleted = updated.deleted
+        ..retained = updated.retained
+        ..unknown = updated.unknown
+        ..state = updated.state;
     });
     return rep;
   }
 
   Future<void> forget() => _guard(() async {
         await _client!.forget();
+        selected = [];
+        mode = "copy";
         binding = null;
         caps = null;
         page = null;

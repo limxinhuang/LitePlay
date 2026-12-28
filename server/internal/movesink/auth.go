@@ -329,3 +329,47 @@ func (s *Sink) deviceDir(deviceID, dirID string) (string, error) {
 	}
 	return path, nil
 }
+
+// BindRelay 只接收两张公开证书的组合摘要。换绑、换证及退回旧中转均清除旧授权。
+// 2001 没有记录中转身份，首次升级同样要求重新兑换。
+func (s *Sink) BindRelay(key string) error {
+	if raw, err := hex.DecodeString(key); err != nil || len(raw) != sha256.Size {
+		return ErrInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var previous string
+	err = tx.QueryRow("SELECT value FROM move_meta WHERE key='relay_identity'").Scan(&previous)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if previous == key {
+		return nil
+	}
+	if _, err = tx.Exec("UPDATE move_devices SET revoked_at=? WHERE revoked_at IS NULL", s.now().UnixMilli()); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("DELETE FROM move_enrollments"); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("DELETE FROM move_dirs"); err != nil {
+		return err
+	}
+	id, err := s.issueDirTx(tx, s.scopePath)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec("INSERT OR REPLACE INTO move_meta(key,value) VALUES('relay_identity',?)", key); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	s.scopeID = id
+	return nil
+}

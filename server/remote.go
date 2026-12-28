@@ -320,6 +320,10 @@ func (a *access) runRemote(ctx context.Context, dir, lan string, cfg remoteConfi
 	meter.state.Online = false
 	// 播放优先：搬移在下一块开始前检查活跃流与最近读取窗口。
 	if a.move != nil {
+		// 换绑时先等助手作废旧设备。助手通信失败时关闭其通道，播放仍可启动。
+		if a.move.bridge != nil {
+			_ = a.move.bindRelay(cfg.Link.Certificate, id.DER)
+		}
 		a.move.SetBusyProbe(func() bool {
 			meter.Lock()
 			defer meter.Unlock()

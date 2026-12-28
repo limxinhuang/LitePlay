@@ -207,7 +207,9 @@ func (s *Sink) Preflight(deviceID, dirID string, files []moveproto.ManifestFile,
 	if s.quotaLimit > 0 {
 		var used, reserved int64
 		month := monthKey(now)
-		_ = s.db.QueryRow(`SELECT used,reserved FROM move_quota WHERE month=?`, month).Scan(&used, &reserved)
+		if err := s.db.QueryRow(`SELECT used,reserved FROM move_quota WHERE month=?`, month).Scan(&used, &reserved); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return p, err
+		}
 		p.QuotaRemaining = s.quotaLimit - used - reserved
 		if p.QuotaRemaining < 0 {
 			p.QuotaRemaining = 0
@@ -318,7 +320,9 @@ func (s *Sink) CreateBatch(deviceID, dirID string, raw []byte, digest, preflight
 	if s.quotaLimit > 0 {
 		var used, qReserved int64
 		month := monthKey(s.now())
-		_ = s.db.QueryRow(`SELECT used,reserved FROM move_quota WHERE month=?`, month).Scan(&used, &qReserved)
+		if err := s.db.QueryRow(`SELECT used,reserved FROM move_quota WHERE month=?`, month).Scan(&used, &qReserved); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return st, err
+		}
 		if used+qReserved+total > s.quotaLimit {
 			return st, ErrQuota
 		}

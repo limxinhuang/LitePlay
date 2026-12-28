@@ -59,7 +59,9 @@ void main() {
       expect(pipe, startsWith(r'\\.\pipe\'));
       expect(info['mode'], 'user');
 
-      client = await PipeMoveHostClient.connect(pipeName: pipe);
+      final stale = Directory('${tmp.path}/stale')..createSync();
+      File('${stale.path}/host.json').writeAsStringSync(jsonEncode({'pipe': r'\\.\pipe\liteplay-move-00000000'}));
+      client = await PipeMoveHostClient.connect(dataDirs: [stale.path, tmp.path]);
       final h = await client.hello();
       expect(h.hostVersion, hostProtocolVersion);
       expect(h.mode, 'user');

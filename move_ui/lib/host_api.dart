@@ -89,6 +89,13 @@ class DirEntry {
 }
 
 class DirPage {
+  DirPage.append(DirPage previous, DirPage next)
+      : dirId = previous.dirId,
+        parentId = previous.parentId,
+        breadcrumb = previous.breadcrumb,
+        entries = [...previous.entries, ...next.entries],
+        nextCursor = next.nextCursor;
+
   DirPage.fromJson(Map<String, dynamic> j)
       : dirId = j['dirId'] as String? ?? '',
         parentId = j['parentId'] as String? ?? '',
