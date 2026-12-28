@@ -713,7 +713,7 @@ func (m *moveService) relayBinding() *moveproto.Binding {
 	}
 	return &moveproto.Binding{
 		Protocol: moveproto.Version, Instance: instance,
-		RelayHost: cfg.Link.IP, RelayPort: 7099,
+		RelayHost: cfg.Link.IP, RelayPort: cfg.Link.RelayPort(),
 		Certificate: base64.StdEncoding.EncodeToString(id.DER),
 		Fingerprint: moveproto.Fingerprint(id.DER),
 	}

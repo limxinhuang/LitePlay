@@ -84,10 +84,20 @@ func TestRemotePlayback(t *testing.T) {
 	c := pairDevice(t, a)
 	creds, link, err := relay.Generate("127.0.0.1")
 	check(t, err)
-	l, err := net.Listen("tcp4", "127.0.0.1:7099")
-	check(t, err)
-	defer l.Close()
-	go creds.Serve(l)
+	if path := os.Getenv("LITEPLAY_CANDIDATE_LINK"); path != "" {
+		data, err := os.ReadFile(path)
+		check(t, err)
+		check(t, json.Unmarshal(data, &link))
+		if link.Port != 18083 && link.Port != 18093 {
+			t.Fatal("只允许候选端口")
+		}
+	} else {
+		link.Port = 18083
+		l, err := net.Listen("tcp4", link.Address())
+		check(t, err)
+		defer l.Close()
+		go creds.Serve(l)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan bool)
 	dir := t.TempDir()
@@ -109,7 +119,7 @@ func TestRemotePlayback(t *testing.T) {
 	client := http.Client{Transport: tr, Timeout: 6 * time.Second}
 	call := func(method, path, body string, status int) []byte {
 		t.Helper()
-		req, err := http.NewRequest(method, "https://127.0.0.1:7099/"+path, strings.NewReader(body))
+		req, err := http.NewRequest(method, "https://"+link.Address()+"/"+path, strings.NewReader(body))
 		check(t, err)
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 		if strings.HasPrefix(path, "stream/") {

@@ -366,7 +366,7 @@ func ParseBinding(raw []byte, now int64) (Binding, error) {
 	if b.Protocol != Version || !idPattern(b.Instance) || !idPattern(b.Enrollment) {
 		return b, errors.New("绑定字段格式不符")
 	}
-	if b.RelayPort != 7099 {
+	if b.RelayPort != 7099 && b.RelayPort != 18083 && b.RelayPort != 18093 {
 		return b, errors.New("端点端口不符")
 	}
 	if b.Expires <= now {

@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"runtime/debug"
+	"strconv"
 )
 
 func write(name string, v any) error {
@@ -19,11 +20,21 @@ func write(name string, v any) error {
 	return json.NewEncoder(f).Encode(v)
 }
 func run() error {
+	port := 7099
+	if len(os.Args) >= 3 && os.Args[len(os.Args)-2] == "-port" {
+		var err error
+		port, err = strconv.Atoi(os.Args[len(os.Args)-1])
+		if err != nil || !relay.ValidPort(port) {
+			return fmt.Errorf("invalid port")
+		}
+		os.Args = os.Args[:len(os.Args)-2]
+	}
 	if len(os.Args) == 3 && os.Args[1] == "init" && net.ParseIP(os.Args[2]).To4() != nil {
 		c, l, err := relay.Generate(os.Args[2])
 		if err != nil {
 			return err
 		}
+		l.Port = port
 		if err := write("broker.json", c); err != nil {
 			return err
 		}
@@ -38,7 +49,7 @@ func run() error {
 	}
 	os.Stdin.Close()
 	debug.SetMemoryLimit(96 << 20)
-	l, err := net.Listen("tcp4", ":7099")
+	l, err := net.Listen("tcp4", net.JoinHostPort("", strconv.Itoa(port)))
 	if err != nil {
 		return err
 	}

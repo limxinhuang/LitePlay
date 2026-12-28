@@ -16,7 +16,7 @@ import (
 	"liteplay/server/internal/relay"
 )
 
-// 首次绑定 -> 更换同地址的中转证书 -> 回退。只在回环运行，真实 TLS、反向连接及助手帧协议。
+// 首次绑定 -> 更换同地址的中转证书 -> 回退。默认回环，显式指定独立候选绑定时只做一次临时样本复制。
 func TestMoveRelayMigration(t *testing.T) {
 	a, m, tree := moveFixture(t)
 	pc, rc := net.Pipe()
@@ -33,10 +33,12 @@ func TestMoveRelayMigration(t *testing.T) {
 	var clients []*movesource.Engine
 	run := func(c relay.Credentials, link relay.Link, name string) {
 		t.Helper()
-		l, err := net.Listen("tcp4", "127.0.0.1:7099")
-		check(t, err)
-		defer l.Close()
-		go c.Serve(l)
+		if link.IP == "127.0.0.1" {
+			l, err := net.Listen("tcp4", link.Address())
+			check(t, err)
+			defer l.Close()
+			go c.Serve(l)
+		}
 		ctx, cancel := context.WithCancel(t.Context())
 		stopped := make(chan struct{})
 		go func() { defer close(stopped); a.runRemote(ctx, dir, "127.0.0.2", remoteConfig{link, true, 1}) }()
@@ -56,7 +58,7 @@ func TestMoveRelayMigration(t *testing.T) {
 		}
 		en, secret, err := m.sink.CreateEnrollment("样本电脑", "", time.Minute)
 		check(t, err)
-		raw, err := json.Marshal(moveproto.Binding{Protocol: moveproto.Version, Instance: m.sink.Instance(), RelayHost: link.IP, RelayPort: 7099,
+		raw, err := json.Marshal(moveproto.Binding{Protocol: moveproto.Version, Instance: m.sink.Instance(), RelayHost: link.IP, RelayPort: link.RelayPort(),
 			Certificate: base64.StdEncoding.EncodeToString(info.Certificate), Fingerprint: moveproto.Fingerprint(info.Certificate),
 			Enrollment: en.ID, Secret: base64.StdEncoding.EncodeToString(secret), Expires: en.Expires, Alias: "样本电脑"})
 		check(t, err)
@@ -89,6 +91,20 @@ func TestMoveRelayMigration(t *testing.T) {
 			t.Fatal("上传影响播放计量")
 		}
 	}
+	if path := os.Getenv("LITEPLAY_CANDIDATE_LINK"); path != "" {
+		data, err := os.ReadFile(path)
+		check(t, err)
+		var candidate relay.Link
+		check(t, json.Unmarshal(data, &candidate))
+		if candidate.Port != 18083 && candidate.Port != 18093 {
+			t.Fatal("只允许候选端口")
+		}
+		run(relay.Credentials{}, candidate, "candidate.mp4")
+		tree.VerifyOutside(t)
+		return
+	}
+	old.Port = 18093
+	next.Port = 18093
 	run(first, old, "old.mp4")
 	run(second, next, "new.mp4")
 	run(first, old, "rollback.mp4")

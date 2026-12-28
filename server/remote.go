@@ -33,6 +33,7 @@ type remoteConfig struct {
 	Limit   int64
 }
 type remoteInfo struct {
+	Port        int `json:"Port,omitempty"`
 	IP          string
 	Certificate []byte
 	meter       *remoteMeter
@@ -110,7 +111,7 @@ func (p *panel) remoteSettings(w http.ResponseWriter, r *http.Request, save bool
 		state.Online = false
 		state.Local = false
 	}
-	reply(w, 200, map[string]any{"enabled": cfg.Enabled, "bound": cfg.valid(), "online": cfg.Enabled && state.Online, "local": state.Local, "used": state.Used, "limit": cfg.Limit})
+	reply(w, 200, map[string]any{"port": cfg.Link.RelayPort(), "enabled": cfg.Enabled, "bound": cfg.valid(), "online": cfg.Enabled && state.Online, "local": state.Local, "used": state.Used, "limit": cfg.Limit})
 }
 
 type remoteMeter struct {
@@ -351,12 +352,12 @@ func (a *access) runRemote(ctx context.Context, dir, lan string, cfg remoteConfi
 	var ready atomic.Int32
 	var workers sync.WaitGroup
 	if cfg.Enabled {
-		address := net.JoinHostPort(cfg.Link.IP, "7099")
+		address := cfg.Link.Address()
 		l := &reverseListener{ctx, make(chan net.Conn)}
 		srv := remoteServer(a.playbackOnly(address, meter))
 		go srv.Serve(tls.NewListener(l, secure))
 		defer srv.Close()
-		a.route.Store(&remoteInfo{cfg.Link.IP, id.DER, meter})
+		a.route.Store(&remoteInfo{IP: cfg.Link.IP, Certificate: id.DER, Port: cfg.Link.RelayPort(), meter: meter})
 		defer a.route.Store(nil)
 		for index := range 4 {
 			workers.Add(1)

@@ -31,9 +31,21 @@ class RelayRoute {
   String _path = '';
   Uri? _target;
   String _authorization = '';
+  static int _remotePort(Map<String, dynamic> profile) {
+    final port = profile['Port'] ?? 7099;
+    if (port is! int || !const {7099, 18083, 18093}.contains(port)) {
+      throw const FormatException('不支持的中转端口');
+    }
+    return port;
+  }
+
   RelayRoute(Uri home, this.profile)
     : local = home.replace(scheme: 'https', port: 7099),
-      away = Uri(scheme: 'https', host: profile['IP'] as String, port: 7099) {
+      away = Uri(
+        scheme: 'https',
+        host: profile['IP'] as String,
+        port: _remotePort(profile),
+      ) {
     if (InternetAddress.tryParse(away.host)?.type != InternetAddressType.IPv4) {
       throw const FormatException();
     }
@@ -51,7 +63,7 @@ class RelayRoute {
   Uri _url(Uri uri) => uri.replace(
     scheme: 'https',
     host: outside ? away.host : local.host,
-    port: 7099,
+    port: outside ? away.port : local.port,
   );
 
   Future<http.Response> request(

@@ -1,7 +1,7 @@
 name: liteplay
 description: LitePlay 家庭视频客户端
 publish_to: none
-version: 0.8.3+14
+version: 0.8.4+15
 environment:
   sdk: '>=3.8.0 <4.0.0'
 dependencies:

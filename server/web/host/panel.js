@@ -85,7 +85,7 @@ $('probe').onclick=busy(async()=>{
   try{ result=await window.mediaConsole.probe(); }
   catch(e){ clearProbe(); throw e; }
   const {status,mbps,firstMS,bytes}=result;
-  const reason={disabled:'请先启用远程播放，等待几秒再刷新。',wait:'两次测速至少间隔 15 秒。',playing:'正在远程播放，请停止播放后再测。',quota:'本月剩余额度不足 4 MiB。',unreachable:'未收到测试数据。请检查连接状态和中转机 7099 端口。'};
+  const reason={disabled:'请先启用远程播放，等待几秒再刷新。',wait:'两次测速至少间隔 15 秒。',playing:'正在远程播放，请停止播放后再测。',quota:'本月剩余额度不足 4 MiB。',unreachable:'未收到测试数据。请检查连接状态和中转绑定端口。'};
   if(reason[status]){
     $('testState').textContent='未完成';
     $('probeHint').textContent=reason[status];
@@ -117,7 +117,7 @@ async function relayStatus(reset=false){
     '已有设备请在家庭 Wi-Fi 下打开新版 App，从播放设置里同步远程播放。只允许一条远程视频流。':
     '只有已配对的设备可以观看。绑定文件包含私密凭据，请勿分享。';
   $('relayUsage').textContent='本月远程响应数据约 '+(info.used/1e9).toFixed(3)+' / '+info.limit+' GB，不含网络开销。'+
-    (info.enabled&&!info.online?'请确认播放服务正在运行，且中转机 TCP 7099 可达。':'');
+    (info.enabled&&!info.online?'请确认播放服务正在运行，且中转机 TCP '+(info.port||7099)+' 可达。':'');
 }
 $('checkRelay').onclick=busy(()=>relayStatus());
 $('saveRelay').onclick=busy(async()=>{

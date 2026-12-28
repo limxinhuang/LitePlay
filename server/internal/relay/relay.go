@@ -14,13 +14,25 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"strconv"
 	"time"
 )
 
 // One installation, one authorized origin. No target addresses or HTTP parsing
 // in the broker. Only a new origin connection begins with 'R'; client traffic
 // starts with a regular TLS handshake, terminated exclusively by the Pi.
+// 老绑定没有 Port，沿用原中转端口。家庭直连端口保持独立。
+func ValidPort(port int) bool { return port == 7099 || port == 18083 || port == 18093 }
+func (link Link) RelayPort() int {
+	if link.Port == 0 {
+		return 7099
+	}
+	return link.Port
+}
+func (link Link) Address() string { return net.JoinHostPort(link.IP, strconv.Itoa(link.RelayPort())) }
+
 type Link struct {
+	Port        int `json:"Port,omitempty"`
 	IP          string
 	Certificate []byte
 	Token       []byte
@@ -61,7 +73,7 @@ func (i Identity) TLS() (*tls.Config, error) {
 }
 func (link Link) TLS() (*tls.Config, error) {
 	cert, err := x509.ParseCertificate(link.Certificate)
-	if err != nil || len(link.Token) != 32 || cert.IsCA || cert.VerifyHostname(link.IP) != nil {
+	if err != nil || !ValidPort(link.RelayPort()) || len(link.Token) != 32 || cert.IsCA || cert.VerifyHostname(link.IP) != nil {
 		return nil, errors.New("invalid binding")
 	}
 	roots := x509.NewCertPool()
@@ -78,7 +90,7 @@ func Generate(ip string) (Credentials, Link, error) {
 	identity, err := NewIdentity(net.ParseIP(ip))
 	token := make([]byte, 32)
 	rand.Read(token)
-	return Credentials{identity, sha256.Sum256(token)}, Link{ip, identity.DER, token}, err
+	return Credentials{identity, sha256.Sum256(token)}, Link{IP: ip, Certificate: identity.DER, Token: token}, err
 }
 
 type broker struct {

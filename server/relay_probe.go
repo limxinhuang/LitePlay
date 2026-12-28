@@ -66,7 +66,7 @@ func (a *access) measureRelay(ctx context.Context) probeResult {
 	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}, DisableKeepAlives: true, DisableCompression: true}
 	ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "GET", "https://"+net.JoinHostPort(info.IP, "7099")+"/probe", nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", "https://"+net.JoinHostPort(info.IP, strconv.Itoa(info.Port))+"/probe", nil)
 	if err != nil {
 		return result
 	}

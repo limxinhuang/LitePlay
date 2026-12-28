@@ -21,7 +21,7 @@ func TestBridge(t *testing.T) {
 		if err != nil || json.Unmarshal(data, &pair) != nil {
 			t.Fatal("test link")
 		}
-		address = net.JoinHostPort(pair.IP, "7099")
+		address = pair.Address()
 		if os.Getenv("LITEPLAY_TEST_LOCAL") == "1" {
 			address = "127.0.0.1:7099"
 		}
@@ -100,5 +100,22 @@ func TestBridge(t *testing.T) {
 	data := make([]byte, 131072)
 	if _, err = io.ReadFull(guest, data); err != nil || !bytes.Equal(data, bytes.Repeat([]byte("0123456789abcdef"), 8192)) || !<-done {
 		t.Fatal("mismatch")
+	}
+}
+
+func TestRelayPorts(t *testing.T) {
+	_, link, err := Generate("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if link.Address() != "127.0.0.1:7099" {
+		t.Fatal("legacy binding")
+	}
+	for _, port := range []int{7099, 18083, 18093, 1, 8443, -1, 65536} {
+		link.Port = port
+		_, err = link.TLS()
+		if (err == nil) != (port == 7099 || port == 18083 || port == 18093) {
+			t.Fatal(port)
+		}
 	}
 }

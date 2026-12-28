@@ -1,5 +1,5 @@
 # 开发交接
-最新进度见文末 2002 迁移候选记录。已完成本机中转切换与回退演练。只供隔离测试，未切换公司服务器或树莓派。[操作指南](docs/MOVE_OPERATIONS.md) · [验收证据](docs/MOVE_2002_CHECKS.md) · [迁移步骤](docs/MOVE_MIGRATION.md)。
+最新进度见文末 2003 记录。test 的 TCP 18083 中转已上线，prod 旧中转已清理。家庭树莓派仍需升级、换绑并同步手机。见[切换步骤](docs/MOVE_MIGRATION.md)与[搬移指南](docs/MOVE_OPERATIONS.md)。
 
 M1 至 M4 代码已交付。用户已用上一阶段家庭测试包在 2015 年 MacBook Air（macOS 12.x）和手机上验证样本播放、进度拖动及断点续播。M5 已实现 macOS 客户端工程、Intel Mac 服务端部署示例、外接盘重连和稳定性测试。默认只监听本机。Mac 原生构建、真实挂载、登录启动及整夜运行仍待验收，见 [Mac 指南](docs/MACOS.md)。电视旧版已安装并配对，用户反馈进入媒体库后方向键无响应。Android 0.5.1 已调整电视目录焦点，待电视复测。用户确认手机亮度和进度拖动正常。0.5.2 已将手机右侧纵滑改为直接调节系统媒体音量。用户反馈播放过程中会自动息屏，0.5.3 已启用 Android 播放亮屏，待实机复测。iPad Safari 尚待实测反馈。
 
@@ -707,3 +707,23 @@ Windows amd64，PowerShell 7.7.0，Go 1.26.12，Flutter 3.50.4，Dart 3.14.4，L
 ### 后续条件
 
 尚需确认公司对测试机用途、按量出站费用及维护窗口的批准和原告警复核情况。保留原中转与旧绑定，先完成 Pi 备用盘仅复制、原客户端播放、双账户与 SCM、第二个 SMB 客户端、断电换盘、8 小时持续验证，再进行授权的在线中转演练和退回验证。真实源文件删除未通过最终验收。
+
+## 2026-12-28 至 29 · M20 2003 测试中转上线，旧中转下线
+
+### 实际状态
+
+- 按用户指定切到 test，TCP 18083 同时承载播放与搬移，18093 验证可达后释放备用。7099 在 test 本地可监听，但公网电脑和手机无法连接，最初 TestBridge 未通过。公网端口改为从绑定读取，限制为 7099、18083、18093，旧绑定默认 7099。家庭加密直连仍固定 7099。树莓派、测速、管理页、安卓与 Windows 引擎同步更新。
+- 使用 SSH 别名 test、prod 分别核验。测试机独立进程降权运行，启动目录沿用 2002 后缀。通过 `sha256sum -c SHA256SUMS`、`python3 -I -B start-relay.py status`、`ss -Hltpn` 及运行包清单对照。上线使用新凭据，本机私有目录已切换。无自启，主机重启后见[维护步骤](docs/MOVE_MIGRATION.md)。
+- 按用户清理生产机的指示，先在本机私有目录保留经校验的旧凭据、二进制和启动器。核对 prod 上可执行文件、属主、PID、监听端口和清单，通过 pidfd 仅终止原 LitePlay 中转，逐项删除程序、配置、PID 和旧发布副本。复查原目录不存在、`pgrep -x liteplay-relay` 无进程且 TCP 7099 未监听。未修改 Docker、系统服务、路由或防火墙。
+- Windows 电脑和 USB 手机用 curl 访问树莓派管理入口均无法解析主机名。树莓派尚未换绑，原远程入口已停用。未操作真实媒体、Samba、Windows 服务或手机安装。不要将线上临时夹具验收当成家庭实机验收。
+
+### 验证和产物
+
+- Windows x64、PowerShell、Go 1.26.12、CGO_ENABLED=0，server 下启用 LITEPLAY_BROWSER_TEST=1、LITEPLAY_RELAY_DART=1，`go test -count=1 -timeout=300s -p 1 ./...` 和 `go vet ./...` 通过。client 和 move_ui 分别执行 `flutter analyze --no-pub`、`flutter test --no-pub -r expanded`，28 和 21 项通过。后者连接解压验证过的新版宿主。
+- 独立临时家庭端经 test 18083 验证 `TestBridge`。仅在真实家庭端尚未连接时设置 LITEPLAY_CANDIDATE_LINK 指向私密新绑定，启用 LITEPLAY_RELAY_DART=1，执行 `go -C server test -count=1 -timeout=150s -v -run '^(TestMoveRelayMigration|TestRemotePlayback)$' .` 通过。目录、跳读、进度、权限撤销、Dart 缓冲读取及 600000 字节合成复制校验通过，Windows 源样本保留。4 MiB 回环公网测速 5.65 Mbps，首字节 143 ms。用临时 Go -overlay 再运行 TestRemotePlayback，4 MiB 为 5.43 Mbps，168 ms，另经 USB 手机 adb shell curl 使用临时证书和测试令牌验证 Range 206 及 4 字节内容，未使用用户影片。
+- Linux ARM64 和 amd64、Windows x64 分别执行 `go -C server build -trimpath -ldflags="-s -w"`，用 `python -B deploy/linux/build-appliance.py <ARM64程序> <临时输出> 2003 --existing-key` 签名。WSL Linux amd64 执行 `python3 -B deploy/linux/test-host.py` 7 项、`python3 -B deploy/relay/test-candidate.py` 4 项、Go 测试程序 `-test.run '^TestMove(ReceiverBridge|RelayMigration|CopyEndToEnd)$'` 与完整 movesink 通过。WSL 报 systemd 用户会话启动失败，未影响这些测试。
+- `pwsh -File client/build-android.ps1` 生成 0.8.4+15，aapt、apksigner 检查通过。用户 tmp/LitePlay-M20-2003 包含升级包、全新安装器、APK、Windows x64 便携包、Linux x64 中转包和说明。验证压缩包、架构、签名包内程序与构建输出一致。用 `adb push` 同步至手机 Download/LitePlay-M20-2003，`sha256sum -c SHA256SUMS` 和清单本身哈希均通过。凭据未随包分发。
+
+### 下一步
+
+在家庭网络上传 2003 签名升级包，导入私密新绑定。手机覆盖安装 0.8.4，在家庭 Wi-Fi 重新同步，分别验证直连与流量播放、拖动和续播。Windows 需重新兑换新授权，先用临时样本仅复制。另待实机备用盘、第二个 SMB 客户端、服务账户、断电换盘与长时并发验证。实际出站费用和公司云控制台告警未核实。

@@ -13,6 +13,7 @@ import time
 root = Path(__file__).resolve().parent
 allowed = {Path("/opt/liteplay-relay"), Path("/opt/liteplay-relay-2002")}
 uid = 53471
+port = 18083 if root.name == 'liteplay-relay-2002' else 7099
 
 
 def running():
@@ -77,12 +78,14 @@ def start():
         # Match Go's listener on Linux so a restart can reuse TIME_WAIT sockets.
         # An existing listener still prevents this bind (no SO_REUSEPORT).
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        probe.bind(("0.0.0.0",7099))
+        probe.bind(("0.0.0.0",port))
     cpu=str(max(os.sched_getaffinity(0)))
     os.umask(0o077)
     args=["/usr/bin/setpriv","--reuid="+str(uid),"--regid="+str(uid),"--clear-groups",
           "--no-new-privs","--bounding-set=-all","/usr/bin/prlimit","--core=0:0","--nofile=128:128",
           "/usr/bin/taskset","-c",cpu,str(root/"liteplay-relay")]
+    if port != 7099:
+        args.extend(["-port",str(port)])
     with (root/"broker.json").open("rb") as credentials:
         proc=subprocess.Popen(args,cwd=root,start_new_session=True,stdin=credentials,
                               stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
@@ -91,7 +94,7 @@ def start():
     if proc.poll() is not None:
         sys.exit("Relay could not start")
     (root/"relay.pid").write_text(str(proc.pid))
-    print("LitePlay Relay started on TCP 7099")
+    print(f"LitePlay Relay started on TCP {port}")
 
 
 if __name__=="__main__":

@@ -25,7 +25,7 @@ import (
 	"liteplay/server/internal/movesource"
 )
 
-const engineBuild = "m20-2002"
+const engineBuild = "m20-2003"
 
 func defaultDataDir() string {
 	if runtime.GOOS == "windows" {
