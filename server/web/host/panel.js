@@ -3,13 +3,13 @@
 const $ = id => document.getElementById(id);
 let state, pending = false, changing = false;
 let bound=false,relayTimer, connected=false, connecting=false, enabled=false, capacity=0, mediaEpoch=0;
-const pages={overview:'服务概览',library:'媒体库',devices:'设备管理',remote:'远程播放',disk:'媒体硬盘',samba:'文件共享',settings:'系统设置'};
+const pages={overview:'首页',move:'视频搬移',library:'媒体库',devices:'设备管理',remote:'远程播放',disk:'媒体硬盘',samba:'文件共享',settings:'系统设置'};
 function navigate(){
   const hash=location.hash.slice(1);
   const page=Object.hasOwn(pages,hash)?hash:'overview';
-  const system=['settings','disk','samba'].includes(page);
+  const system=['settings','disk','samba','remote'].includes(page);
   for(const link of document.querySelectorAll('nav a, #systemTabs a')){
-    const active=link.id==='mobileSystem'?system:link.hash==='#'+page;
+    const active=link.id==='settingsNav'?system:link.hash==='#'+page;
     if(active)link.setAttribute('aria-current','page');
     else link.removeAttribute('aria-current');
   }
@@ -25,7 +25,7 @@ function navigate(){
 window.addEventListener('hashchange',()=>{
   navigate();
   window.scrollTo(0,0);
-  if(location.hash==='#remote'&&!$('home').hidden){relayStatus().catch(()=>{});moveStatus();}
+  if(['#remote','#move'].includes(location.hash)&&!$('home').hidden){relayStatus().catch(()=>{});moveStatus();}
 });
 document.addEventListener('admin-ready',()=>{
   connected=true;
@@ -111,6 +111,8 @@ async function relayStatus(reset=false){
   }
   badge('relayState',info.online?'中转在线':info.enabled?'等待连接':info.bound?'已关闭':'未绑定',info.online);
   enabled=info.enabled;
+  relayOnline=!!info.online;
+  if(state)moveGuide(moveInfo);
   $('probe').disabled=!enabled||!connected;
   $('remoteSummary').textContent=$('relayState').textContent;
   $('relayNote').textContent=info.enabled?
@@ -168,6 +170,9 @@ function login(change=false, initial=false) {
   $('enter').textContent=change ? '保存并进入' : '登录';
   if (!initial) $('auth').reset();
   $('secret').value='';
+  $('computerCode').value=$('pairHint').textContent='';
+  $('computerName').value='公司电脑';
+  moveInfo=null;moveRequest++;relayOnline=false;
   $('moveAlias').value='';
   $('moveFingerprint').textContent='';
   $('moveScanHint').textContent='';
@@ -219,6 +224,7 @@ function badge(id,text,active) {
 function render(s) {
   if($('saveRelay').disabled)relayStatus(true).catch(()=>badge('relayState','读取失败',false));
   state=s;
+  moveRequest++;moveInfo=null;moveGuide(null);
   $('login').hidden=true;
   $('home').hidden=false;
   $('auth').reset();
@@ -260,8 +266,9 @@ function render(s) {
   connectMedia();
 }
 function controls() {
+  $('share').textContent=state.share!=='off'&&$('scope').value===state.share?'重新应用共享':'应用共享';
   $('scanmode').disabled=!state.mounted||$('mode').value===state.mode;
-  $('share').disabled=!state.mounted||$('scope').value===state.share||
+  $('share').disabled=!state.mounted||($('scope').value==='off'&&state.share==='off')||
     ($('scope').value!=='off'&&!state.password);
 }
 $('mode').onchange=$('scope').onchange=controls;
@@ -326,7 +333,7 @@ async function moveApi(op,data){
   const res=await fetch('/admin/api/'+op,{method,headers,cache:'no-store',body:method==='POST'?JSON.stringify(data||{}):undefined});
   if(res.status===401)throw Error('管理会话未就绪，请刷新页面。');
   if(res.status===404)return null;
-  if(!res.ok)throw Error(({400:'请检查搬移设置。',403:'请从管理地址打开页面。',409:'设置已被其他会话修改，请刷新后重试。',503:'服务暂不可用，请稍后重试。'})[res.status]||'搬移操作未完成。');
+  if(!res.ok)throw Error(({400:'请检查搬移设置。',403:'请从管理地址打开页面。',409:'设置或连接已变化，请刷新后再试。',410:'没有找到此配对码。请保持 Windows 在线，核对号码或重新获取。',503:'服务暂不可用，请稍后重试。'})[res.status]||'搬移操作未完成。');
   if(res.status===204)return null;
   return res.json();
 }
@@ -344,13 +351,66 @@ function moveButton(row,label,attrs){
   bar.appendChild(b);return b;
 }
 function moveEmpty(box,text){const p=document.createElement('p');p.className='moveEmpty';p.textContent=text;box.replaceChildren(p);}
+let moveInfo=null, relayOnline=false, moveRequest=0;
+function moveGuide(info){
+  const active=!!info?.enabled;
+  const hasPC=info?.devices?.some(d=>!d.revokedAt);
+  const fix=$('moveFix');
+  let action, text, link;
+  if(!state?.mounted){text='先接入并挂载媒体硬盘。';action='选择媒体硬盘';link='disk';}
+  else if(!state.running){text='开启播放服务后才能连接电脑。';action='前往系统设置';link='settings';}
+  else if(state.share==='off'){text='选择电脑可以写入的文件夹。首次使用需先设置共享密码。';action='配置文件共享';link='samba';}
+  else if(!info){text='接收助手未运行。升级后请在文件共享页重新应用原来的范围。';action='检查文件共享';link='samba';}
+  else if(!info.writable){text='当前硬盘不可写。请检查挂载和共享配置。';action='检查文件共享';link='samba';}
+  else if(!info.relayBound||!enabled||!relayOnline){text='通过中转从外面连接家里的硬盘。请先确认远程播放显示「中转在线」。';action='检查远程播放';link='remote';}
+  else if(!active){
+    const scope=info.settings.scope;
+    const where=scope&&scope!=='.'?scope:state.share==='whole'?'整个媒体分区':'Media 文件夹';
+    text='允许已配对的电脑写入'+where+'。'+(info.settings.quotaGB?'月额度 '+info.settings.quotaGB+' GB。':'首次快速开启将设置每月 10 GB 额度。')+'可在下方调整接收设置。';
+  }else text=hasPC?'在 Windows 里选好目标文件夹，即可传输视频。':'在电脑上获取配对码，回家后输入即可。';
+  $('moveNote').textContent=text;
+  fix.hidden=!action;
+  if(action){fix.textContent=action;fix.href='#'+link;}
+  $('quickEnable').hidden=!!action||active;
+  $('stopMove').hidden=!active;
+  $('showPair').hidden=!!action||!active||!hasPC||!!$('pairHint').textContent;
+  $('computers').hidden=!info?.devices?.length;
+  $('savedPrint').textContent=info?.fingerprint?'家庭指纹  '+info.fingerprint:'';
+  $('pairBox').hidden=!!action||!active||(hasPC&&!$('pairHint').textContent&&!$('computerCode').value);
+  $('moveOptions').hidden=$('moveRecords').hidden=$('legacyBind').hidden=!info;
+}
+$('showPair').onclick=()=>{$('pairBox').hidden=false;$('showPair').hidden=true;$('computerCode').focus();};
+$('quickEnable').onclick=busy(async()=>{
+  if(!moveInfo||!confirm($('moveNote').textContent+' 确认开启接收？'))return;
+  const options={enabled:true,configVersion:moveCfgVersion};
+  if(!moveInfo.settings.quotaGB)options.quotaGB=10;
+  await moveApi('move-settings',options);
+  await moveStatus();
+  return '已开启接收。现在可以添加电脑。';
+});
+$('approveComputer').onclick=busy(async()=>{
+  const pairCode=$('computerCode').value.replace(/\s/g,'');
+  const alias=$('computerName').value.trim();
+  if(!/^\d{8}$/.test(pairCode))throw Error('请输入 Windows 显示的 8 位配对码。');
+  if(!alias||[...alias].length>32)throw Error('请填写电脑名称。');
+  if(!confirm('允许「'+alias+'」向授权范围内添加视频？请只输入自己电脑上显示的配对码。'))return;
+  $('pairHint').textContent='';
+  const result=await moveApi('move-pair',{pairCode,alias,configVersion:moveCfgVersion});
+  if(!result?.fingerprint)throw Error('未连接到接收助手，请检查文件共享。');
+  $('computerCode').value='';
+  $('pairHint').textContent='家庭指纹  '+result.fingerprint+'。下次打开 Windows 时核对，一致后点击「确认连接」。';
+  return '已批准，等待 Windows 确认。';
+});
 async function moveStatus(){
+  const serial=++moveRequest;
   try{
     const info=await moveApi('move-status');
+    if(serial!==moveRequest)return;
+    moveInfo=info;
+    moveGuide(info);
     const controls=['moveEnabled','moveScope','moveMbps','moveQuota','movePriority','saveMove','stopMove','moveAlias','moveBind','moveScan'];
     if(!info){
       badge('moveState','未运行',false);
-      $('moveNote').textContent='接收助手未运行。请先在文件共享页启用可写共享。旧版升级后需重新应用原共享范围，普通播放不受影响。';
       $('moveDeps').replaceChildren();
       $('moveUsage').textContent='';
       for(const id of controls)$(id).disabled=true;
@@ -362,7 +422,6 @@ async function moveStatus(){
     moveCfgVersion=info.settings.configVersion;
     moveWasEnabled=info.enabled;moveLastScope=info.settings.scope||'.';
     badge('moveState',info.enabled?'已开启':'已关闭',info.enabled);
-    $('moveNote').textContent=info.enabled?'仅已绑定的 Windows 电脑可以搬入所选范围；播放优先策略生效中。':'默认关闭。开启后仅已绑定的 Windows 电脑可以把视频搬入所选范围；播放不受影响。';
     const deps=[['播放服务在线',connected],['媒体盘已挂载',!!(state&&state.mounted)],['文件共享已开启',!!(state&&state.share!=='off')],['中转已绑定',info.relayBound],['目标卷可写',info.writable]];
     $('moveDeps').replaceChildren(...deps.map(([name,ok])=>{const li=document.createElement('li');li.className=ok?'ok':'bad';li.textContent=(ok?'✓ ':'✗ ')+name;return li;}));
     $('moveEnabled').checked=info.enabled;
@@ -397,6 +456,8 @@ async function moveStatus(){
     renderMoveBatches(info.batches||[]);
     renderMoveStaging(info.batches||[]);
  }catch{
+    if(serial!==moveRequest)return;
+    moveInfo=null;moveGuide(null);
     badge('moveState','读取失败',false);
   }
 }
@@ -440,6 +501,7 @@ $('stopMove').onclick=busy(async()=>{
   if(!confirm('确认停止接收？新请求将被拒绝，进行中的批次停在已确认的分块边界，已发布文件保留。'))return;
   await moveApi('move-settings',{enabled:false,configVersion:moveCfgVersion});
   await moveStatus();
+  $('pairHint').textContent=$('computerCode').value='';
   return '已停止接收搬移。';
 });
 $('moveBind').onclick=busy(async()=>{

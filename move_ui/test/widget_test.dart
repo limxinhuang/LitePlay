@@ -271,7 +271,50 @@ Future<void> teardownHome(WidgetTester tester, AppState state) async {
   await tester.pump();
 }
 
+class CodeHost extends FakeHost implements PairingClient {
+  String phase='idle';
+  bool review = false;
+  @override
+  Map<String,dynamic> bindingJson({bool? enrolledOverride}) => {
+    ...super.bindingJson(enrolledOverride:enrolledOverride),
+    'needsReview':review,
+  };
+
+  @override
+  Future<Map<String,dynamic>> pair(String action,{String confirm=''}) async {
+    if(action=='start')phase='waiting';
+    if(action=='cancel')phase='idle';
+    if(action=='confirm'){
+      expect(confirm,'fp-1234567890abcdef');
+      review=false;
+      phase='idle';
+    }
+    return {'state':phase,'code':'00123456','fingerprint':'fp-1234567890abcdef'};
+  }
+}
+
 void main() {
+  testWidgets('配对码保留前导零，批准后核对指纹才显示目录', (tester) async {
+    final host=CodeHost();
+    final state=await pumpHome(tester,host,width:520);
+    await tester.tap(find.byKey(const Key('start-pair')));
+    await tester.pump();
+    expect(find.text('0012  3456'),findsOneWidget);
+    expect(find.byKey(const Key('submit-bar')),findsNothing);
+    host.phase='approved';
+    host.enrolled=host.imported=host.review=true;
+    await tester.pump(const Duration(seconds:1));
+    await tester.pump();
+    expect(find.byKey(const Key('confirm-computer')),findsOneWidget);
+    expect(state.page,isNull);
+    await tester.tap(find.byKey(const Key('confirm-computer')));
+    await tester.pump();
+    await tester.pump();
+    expect(state.page,isNotNull);
+    expect(find.byKey(const Key('submit-bar')),findsOneWidget);
+    await teardownHome(tester,state);
+  });
+
   test('绑定选择器仅显示 lpmove，视频选择器保留常用扩展名', () {
     expect(fileFilter(binding: true).split('\u0000'), ['搬移绑定文件', '*.lpmove', '', '']);
     expect(fileFilter(binding: false), contains('*.mp4'));
@@ -280,10 +323,8 @@ void main() {
     final fake = FakeHost();
     final state = await pumpHome(tester, fake);
     expect(state.connected, true);
-    expect(find.text('在线'), findsOneWidget);
-    expect(find.text('模式：当前用户'), findsOneWidget);
-    expect(find.text('未绑定'), findsOneWidget);
-    expect(find.text('绑定家庭媒体盘'), findsOneWidget);
+    expect(find.text('使用绑定文件'), findsOneWidget);
+    expect(find.byKey(const Key('submit-bar')), findsNothing);
     // 未选择绑定文件时导入按钮禁用。
     final importBtn = tester.widget<FilledButton>(find.byKey(const Key('import-binding')));
     expect(importBtn.onPressed, isNull);

@@ -225,6 +225,14 @@ func (a *access) playbackOnly(addr string, m *remoteMeter) http.Handler {
 		// 搬移在白名单之前精确分发：独立鉴权、独立计量，
 		// 不放宽播放白名单，也不进入播放流锁与计数。
 		// 兑换使用一次性证明，不带 Authorization，因此分发先于凭据检查。
+		if path == moveproto.Root+"/pair" {
+			if m == nil || a.move == nil {
+				fail(w, 404)
+				return
+			}
+			a.move.waitForApproval(w, r)
+			return
+		}
 		if strings.HasPrefix(path, moveproto.Root+"/") {
 			a.serveMove(w, r)
 			return

@@ -12,14 +12,12 @@ nav a { justify-content:flex-start; color:var(--muted); padding:0 17px; min-heig
 nav svg { width:20px; height:20px }
 nav a:hover,.links a:hover { color:var(--accent); background:#f4f7ff }
 nav a[aria-current],#systemTabs a[aria-current] { color:var(--accent); background:#e9efff; font-weight:700 }
-nav a[href="#remote"] { margin-bottom:24px; position:relative }
-nav a[href="#remote"]::after { content:""; height:1px; background:var(--line); position:absolute; bottom:-16px; inset-inline:14px }
 .railEnd { margin-top:auto; padding:32px 10px 0; color:var(--muted); font-size:13px }
 #hostAddress { border-top:1px solid var(--line); padding:17px 5px 8px; font-weight:600; letter-spacing:.4px }
 #logout { margin-left:0 }
 #workspace { width:min(1120px,93%); margin:auto; padding:26px 0 54px }
 .topline,.pageTitle,.formCard h2,.formButtons,#systemTabs { display:flex; align-items:center; gap:12px }
-.topline .brand,#systemTabs,#mobileSystem { display:none }
+.topline .brand,#systemTabs { display:none }
 #refresh { margin-left:0 }
 #player[hidden]+#refresh { margin-left:auto }
 .pageTitle { margin:21px 0 19px; justify-content:space-between; min-height:44px }
@@ -66,8 +64,8 @@ button:disabled { cursor:default; box-shadow:none; opacity:.58 }
 .moveDeps { list-style:none; padding:0; margin:14px 0; display:grid; gap:6px; font-size:14px }
 .moveDeps li.ok { color:#007366 }
 .moveDeps li.bad { color:#914710 }
-.moveCheck { display:flex; align-items:center; gap:8px; margin-top:14px; font-size:14px; font-weight:550 }
-.moveCheck input { width:18px; height:18px; accent-color:var(--accent) }
+.formCard .moveCheck { display:flex; align-items:center; gap:8px; margin-top:14px; font-size:14px; font-weight:550 }
+.moveCheck input { width:18px; min-height:18px; margin:0; height:18px; accent-color:var(--accent) }
 .moveRow { border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin-top:10px; font-size:14px; overflow-wrap:anywhere }
 .moveMeta { color:var(--muted); font-size:13px; margin-top:4px; overflow-wrap:anywhere }
 .moveRow .formButtons { margin-top:10px }
@@ -88,14 +86,13 @@ button:disabled { cursor:default; box-shadow:none; opacity:.58 }
 @media(max-width:1040px) {
   #home { padding:0 0 calc(82px + env(safe-area-inset-bottom)) }
   aside { position:static; padding:0; border:none; width:auto }
-  .railEnd,aside .brand,nav .systemLink,nav a[href="#remote"]::after { display:none }
+  .railEnd,aside .brand { display:none }
   nav {
     position:fixed; z-index:3; inset:auto 0 0; background:#fffffff7; backdrop-filter:blur(15px);
     grid-template-columns:repeat(5,1fr); gap:0; padding:7px 6px calc(7px + env(safe-area-inset-bottom));
     border-top:1px solid var(--line); box-shadow:0 -6px 30px #20437509;
   }
-  nav a, #mobileSystem { display:flex; flex-direction:column; justify-content:center; min-height:54px; padding:3px; gap:4px; font-size:12px }
-  nav a[href="#remote"] { margin:0 }
+  nav a { display:flex; flex-direction:column; justify-content:center; min-height:54px; padding:3px; gap:4px; font-size:12px }
   #systemTabs { display:flex; gap:4px; background:#fff; padding:5px; border-radius:15px; border:1px solid var(--line); margin-bottom:16px }
   #systemTabs a { flex:1; font-size:14px; padding:0 4px }
   .topline .brand { display:flex; font-size:20px }
@@ -142,3 +139,31 @@ button:disabled { cursor:default; box-shadow:none; opacity:.58 }
   .tableBar { padding-inline:12px; gap:6px }
   .search { width:43% }
 }
+
+#systemTabs:not([hidden]) {display:flex; gap:4px; background:white; padding:5px; border-radius:15px; border:1px solid var(--line); margin-bottom:18px}
+#systemTabs a {flex:1; font-size:14px; padding:0 5px; min-width:0}
+.fold>summary {cursor:pointer; color:var(--ink); font-size:16px; font-weight:650; padding:4px 0}
+.fold[open]>summary {padding-bottom:16px; border-bottom:1px solid var(--line); margin-bottom:18px}
+#moveCard {background:linear-gradient(118deg,#fff,#edf5ff); border-color:#cbdcff}
+#moveCard h3 {font-size:17px; margin:0}
+#pairBox {padding-top:20px; margin-top:20px; border-top:1px solid #cdddf6}
+.pairFields {display:grid;grid-template-columns:1fr 1fr auto;gap:16px;align-items:end}
+.pairFields>div {min-width:0}
+#computerCode {letter-spacing:3px;font-size:19px;font-weight:650;font-variant-numeric:tabular-nums}
+#pairHint:not(:empty){background:#d9f7ef;border-radius:12px;padding:14px;color:#006655;overflow-wrap:anywhere}
+#moveCard .formButtons:not(:has(>:not([hidden]))){display:none}
+@media(max-width:680px){
+ #systemTabs:not([hidden]) {display:grid; grid-template-columns:1fr 1fr}
+ #systemTabs a {min-height:42px}
+ .pairFields {grid-template-columns:1fr;gap:7px}
+ .pairFields button {width:100%;margin-top:10px}
+ .fold>summary{font-size:15px}
+}
+
+#computerCode::placeholder {letter-spacing:0;font-size:15px;font-weight:400}
+#pairBox .pairFields label {margin:12px 0 6px}
+#pairBox input {min-height:48px}
+#pairBox button {min-height:48px}
+#pairBox .pairFields button {align-self:end}
+#moveCard:has(#pairBox:not([hidden])) #moveNote{display:none}
+#savedPrint {font-variant-numeric:tabular-nums;word-break:break-word}

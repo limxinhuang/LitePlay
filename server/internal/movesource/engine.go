@@ -95,6 +95,7 @@ func writePrivate(name string, data []byte) error {
 
 // BindingState 是导入后的公开绑定信息（不含一次性秘密）。
 type BindingState struct {
+	NeedsReview bool              `json:"needsReview,omitempty"`
 	Binding     moveproto.Binding `json:"binding"`
 	ImportedAt  int64             `json:"importedAt"`
 	DeviceID    string            `json:"deviceId,omitempty"`
@@ -118,6 +119,36 @@ func (e *Engine) LoadBinding() (*BindingState, error) {
 // ImportBinding 校验并导入一次性绑定文件。只接受受限大小的固定格式；
 // 校验版本、有效期、端点、证书 SAN 与指纹。不自动扫描目录或发起传输。
 func (e *Engine) ImportBinding(raw []byte) (*BindingState, error) {
+	return e.importBinding(raw, false)
+}
+
+// Accept the short-lived grant while Windows is unattended. Do not release
+// device credentials for any authorized operation before the owner checks
+// the home certificate through the independent local admin panel.
+func (e *Engine) AcceptPair(raw []byte) (*BindingState, error) {
+	if _, err := os.Stat(e.path("binding.json")); !os.IsNotExist(err) {
+		return nil, errors.New("本机已有绑定，请先核对")
+	}
+	st, err := e.importBinding(raw, true)
+	if err != nil {
+		return nil, err
+	}
+	return e.Enroll(st.Binding.Alias)
+}
+
+func (e *Engine) ConfirmPair(fingerprint string) (*BindingState, error) {
+	st, err := e.LoadBinding()
+	if err != nil || !st.NeedsReview || fingerprint == "" || st.Binding.Fingerprint != fingerprint {
+		return nil, errors.New("请核对本次配对信息")
+	}
+	st.NeedsReview = false
+	data, _ := json.Marshal(st)
+	if err := writePrivate(e.path("binding.json"), data); err != nil {
+		return nil, err
+	}
+	return e.Enroll(st.Binding.Alias)
+}
+func (e *Engine) importBinding(raw []byte, pending bool) (*BindingState, error) {
 	b, err := moveproto.ParseBinding(raw, e.now().UnixMilli())
 	if err != nil {
 		return nil, err
@@ -138,7 +169,7 @@ func (e *Engine) ImportBinding(raw []byte) (*BindingState, error) {
 	}
 	// 公开记录不含秘密。
 	b.Secret = ""
-	st := &BindingState{Binding: b, ImportedAt: e.now().UnixMilli()}
+	st := &BindingState{Binding: b, NeedsReview: pending, ImportedAt: e.now().UnixMilli()}
 	data, _ := json.Marshal(st)
 	if err := writePrivate(e.path("binding.json"), data); err != nil {
 		return nil, err
@@ -148,6 +179,9 @@ func (e *Engine) ImportBinding(raw []byte) (*BindingState, error) {
 
 // token 读取受保护的长期凭据。
 func (e *Engine) token() (string, error) {
+	if st, err := e.LoadBinding(); err != nil || st.NeedsReview {
+		return "", errors.New("请先核对家庭服务器指纹")
+	}
 	raw, err := os.ReadFile(e.path("token.bin"))
 	if err != nil {
 		return "", errors.New("尚未兑换设备凭据")
@@ -271,6 +305,9 @@ func (e *Engine) Enroll(alias string) (*BindingState, error) {
 	st, err := e.LoadBinding()
 	if err != nil {
 		return nil, err
+	}
+	if st.NeedsReview && st.DeviceID != "" {
+		return nil, errors.New("请核对家庭服务器指纹")
 	}
 	if st.Enrolled {
 		return st, nil

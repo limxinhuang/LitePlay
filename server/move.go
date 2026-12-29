@@ -42,6 +42,7 @@ func (m moveSettings) valid() bool {
 // moveService 持有接收助手与策略。网络层先验证令牌、作用域与长度，
 // 助手再独立复核卷、目录、归属与代次。搬移不进入播放计数与流锁。
 type moveService struct {
+	pairs     movePairs
 	bridge    *moveBridge
 	public    *moveproto.Binding
 	mu        sync.Mutex
@@ -525,6 +526,10 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 		return
 	}
 	m := a.move
+	if op == "move-pair" {
+		a.approveComputer(w, r, req)
+		return
+	}
 	if m.bridge != nil {
 		m.forward(w, r, op, req)
 		return
@@ -541,6 +546,11 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 			batches = []movesink.AdminBatch{}
 		}
 		overview := m.sink.Overview()
+		binding := m.relayBinding()
+		fingerprint := ""
+		if binding != nil {
+			fingerprint = binding.Fingerprint
+		}
 		month, used, reserved, limit := m.sink.QuotaOverview()
 		reply(w, 200, map[string]any{
 			"enabled": settings.Enabled, "settings": settings,
@@ -548,8 +558,8 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 			"epoch": m.sink.Epoch(), "scopeId": m.sink.ScopeID(),
 			"writable": m.sink.Writable(), "freeBytes": overview.FreeBytes,
 			"devices": devices, "enrollments": enrollments, "batches": batches,
-			"relayBound": m.relayBinding() != nil,
-			"quota":      map[string]any{"month": month, "used": used, "reserved": reserved, "limit": limit},
+			"relayBound": binding != nil, "fingerprint": fingerprint,
+			"quota": map[string]any{"month": month, "used": used, "reserved": reserved, "limit": limit},
 		})
 	case "move-settings":
 		m.mu.Lock()
@@ -597,6 +607,15 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 		m.applyPolicy()
 		reply(w, 200, map[string]any{"settings": next})
 	case "move-enroll":
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if req.PairCode != "" {
+			if !m.settings.Enabled || !m.sink.Writable() || req.ConfigVersion != m.settings.ConfigVersion {
+				fail(w, 409)
+				return
+			}
+			req.Scope = m.settings.Scope
+		}
 		binding := m.relayBinding()
 		if binding == nil {
 			fail(w, 409)
@@ -685,7 +704,9 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 func (m *moveService) relayBinding() *moveproto.Binding {
 	if m.public != nil {
 		public := *m.public
-		public.Instance = m.sink.Instance()
+		if m.sink != nil {
+			public.Instance = m.sink.Instance()
+		}
 		return &public
 	}
 	if m.relayDir == "" {
@@ -721,6 +742,7 @@ func (m *moveService) relayBinding() *moveproto.Binding {
 
 // adminMoveRequest 是管理面搬移操作的请求字段。
 type adminMoveRequest struct {
+	PairCode         string `json:"pairCode"`
 	Alias            string `json:"alias"`
 	Scope            string `json:"scope"`
 	Device           string `json:"device"`

@@ -1,5 +1,5 @@
 # 开发交接
-最新进度见文末 2003 记录。test 的 TCP 18083 中转已上线，prod 旧中转已清理。家庭树莓派仍需升级、换绑并同步手机。见[切换步骤](docs/MOVE_MIGRATION.md)与[搬移指南](docs/MOVE_OPERATIONS.md)。
+最新进度见文末 2004 记录。新版管理中心与 Windows 配对码流程已打包，用户树莓派尚未实机验证。见[首次连接](docs/MOVE_OPERATIONS.md)和[中转切换](docs/MOVE_MIGRATION.md)。
 
 M1 至 M4 代码已交付。用户已用上一阶段家庭测试包在 2015 年 MacBook Air（macOS 12.x）和手机上验证样本播放、进度拖动及断点续播。M5 已实现 macOS 客户端工程、Intel Mac 服务端部署示例、外接盘重连和稳定性测试。默认只监听本机。Mac 原生构建、真实挂载、登录启动及整夜运行仍待验收，见 [Mac 指南](docs/MACOS.md)。电视旧版已安装并配对，用户反馈进入媒体库后方向键无响应。Android 0.5.1 已调整电视目录焦点，待电视复测。用户确认手机亮度和进度拖动正常。0.5.2 已将手机右侧纵滑改为直接调节系统媒体音量。用户反馈播放过程中会自动息屏，0.5.3 已启用 Android 播放亮屏，待实机复测。iPad Safari 尚待实测反馈。
 
@@ -727,3 +727,21 @@ Windows amd64，PowerShell 7.7.0，Go 1.26.12，Flutter 3.50.4，Dart 3.14.4，L
 ### 下一步
 
 在家庭网络上传 2003 签名升级包，导入私密新绑定。手机覆盖安装 0.8.4，在家庭 Wi-Fi 重新同步，分别验证直连与流量播放、拖动和续播。Windows 需重新兑换新授权，先用临时样本仅复制。另待实机备用盘、第二个 SMB 客户端、服务账户、断电换盘与长时并发验证。实际出站费用和公司云控制台告警未核实。
+
+## 2026-12-29 · M20 2004 简化管理中心与 Windows 电脑配对
+
+### 本次交付
+
+- 首页、媒体库、视频搬移、设备、设置五个入口。原 #remote 等地址保留。搬移页按实际状态引导挂载、共享和中转配置，快速开启对原本无额度的设置采用每月 10 GB，原来已开启的配置不会自动修改。原共享范围相同时也能手动重新应用。测速和低频操作折叠，文件绑定保留。
+- Windows 主程序从同目录 relay-address.txt 读取公网端点，只存地址。点击显示配对码后，使用 TLS 1.3 连接导出的 8 位核对码。待批准连接至多 4 个，最长 12 小时，断线失效。公网请求无法输入号码批准其他设备。仅家庭管理会话可审批，接收端核对范围、版本和可写状态。批准时复用一次性授权，后台自动兑换，Windows 持久化待核对状态，确认家庭指纹前无法使用设备令牌读取目录或发起传输。默认仅复制。
+- 用户 tmp/LitePlay-M20-2004 已有签名升级包、Windows 便携 ZIP 和解压目录、先读说明和浏览器预览。APK 和公网中转无需改动。Windows 包为此环境预填中转地址，请勿公开发布。未将公网地址、私钥、绑定文件或样本提交到项目。只向 USB 手机 Download/LitePlay-M20-2004 同步树莓派升级包和先读说明。
+
+### 运行和验证
+
+- Windows x64，PowerShell，Go 1.26.12，CGO_ENABLED=0。server 中设置 LITEPLAY_BROWSER_TEST=1、LITEPLAY_RELAY_DART=1，运行 `go test -count=1 -timeout=350s -p 1 ./...`、`go vet ./...`，全部通过。配对回归 TestMovePairCode 使用临时卷、内存管道、真实本地 TLS 中转和接收助手帧协议，覆盖心跳、错误码、未登录、重复审批、自动兑换、待核对状态跨重载、错误指纹拒绝和确认后浏览。浏览器测试使用隔离夹具，成功审批的界面步骤模拟在线及审批响应，实际审批和授权通过 Go 集成测试验证。Chrome 320、375、768、1280 宽度通过。早期构建使用了错误的端口校验函数，已更正。第一次浏览器测试重复折叠诊断面板导致超时，修正后通过。
+- `pwsh -File move_ui/build-portable.ps1 -Destination <临时新目录>` 构建 Windows x64，move_ui 中执行 `flutter analyze --no-pub` 无问题，指定 LITEPLAY_MOVE_BIN 后 `flutter test --no-pub -r expanded` 通过 22 项，含本机命名管道和新配对界面。未安装或修改系统服务。
+- GOOS=linux GOARCH=arm64 执行 `go -C server build -trimpath -ldflags="-s -w" -o <临时程序> .`，`python -B deploy/linux/build-appliance.py <临时程序> <临时目录> 2004 --existing-key`。检查签名包的构建号、架构及内嵌程序一致性，ZIP 完整性与解压逐文件哈希通过。执行 `adb push` 和 `adb shell sha256sum` 与本机比对通过。LPU SHA256 0591f740747e4d579566a3595b6aa5bed2b0621d53a9d93c43a7b3b07e3d5514，Windows ZIP 7ba78bfcc7d5d668c2a04ca1f88d9b5a57ec98647796ed3e9fca21f89361ffad。
+
+### 待实机验证
+
+电脑上 curl 仍无法解析 pi-server.local。未升级用户的树莓派，未通过在线中转接入第二个家庭端。下一步在家上传 2004，核实中转在线，实测公司电脑与家庭网络跨网配对、长时间等待及休眠断线恢复，先用临时小样本仅复制。未验证真实源文件删除、持续 12 小时等待、实机换盘和并发播放。

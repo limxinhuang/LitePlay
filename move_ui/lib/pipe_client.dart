@@ -112,7 +112,12 @@ Future<Uint8List> _roundTripAsync(int handle, Uint8List frame) =>
 
 Future<void> _closeAsync(int handle) => Isolate.run(() => _closeHandle(handle));
 
-class PipeMoveHostClient implements MoveHostClient {
+class PipeMoveHostClient implements MoveHostClient, PairingClient {
+  @override
+  Future<Map<String,dynamic>> pair(String action, {String confirm = ''}) async {
+    final result = await _request('pair-$action', {if (confirm.isNotEmpty) 'confirm':confirm});
+    return result['pair'] as Map<String,dynamic>? ?? {};
+  }
   PipeMoveHostClient._(this._handle, this.pipeName);
   final int _handle;
   final String pipeName;

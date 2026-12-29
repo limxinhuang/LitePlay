@@ -28,6 +28,8 @@ const (
 // Host 是当前用户模式与服务模式共用的宿主。同一数据目录同一时刻只允许
 // 一个宿主实例（独占锁）；任务队列串行执行，两个模式不得同时处理同一清单。
 type Host struct {
+	PairAddress  string // Public address from the portable package, never a token.
+	pair         *pairSession
 	Engine       *movesource.Engine
 	Mode         string // user 或 service
 	OwnerSID     string // 唯一获准调用者（首版一位绑定用户）
@@ -162,7 +164,7 @@ func (h *Host) Serve(conn Conn, caller Caller) {
 func (h *Host) dispatch(req *Request, caller Caller) *Response {
 	// 绑定变更与准备、确认、排队互斥，防止旧清单发往新设备。
 	switch req.Op {
-	case "import", "forget", "enroll":
+	case "import", "forget", "enroll", "pair-confirm":
 		h.bindingMu.Lock()
 		defer h.bindingMu.Unlock()
 		h.mu.Lock()
@@ -172,6 +174,9 @@ func (h *Host) dispatch(req *Request, caller Caller) *Response {
 				return failResp(req.RequestID, CodeBusy, "请先等待任务结束或停止任务再更换绑定")
 			}
 		}
+		if req.Op != "pair-confirm" {
+			h.clearPair()
+		}
 		clear(h.previews)
 		h.mu.Unlock()
 	default:
@@ -179,6 +184,10 @@ func (h *Host) dispatch(req *Request, caller Caller) *Response {
 		defer h.bindingMu.RUnlock()
 	}
 	switch req.Op {
+	case "pair-start", "pair-status", "pair-cancel":
+		return h.pairRequest(req)
+	case "pair-confirm":
+		return h.confirmPair(req)
 	case "hello":
 		return h.opHello(req)
 	case "import":
@@ -271,7 +280,7 @@ func (h *Host) opStatus(req *Request) *Response {
 		return engineFail(req.RequestID, err)
 	}
 	resp := &Response{RequestID: req.RequestID, Code: CodeOK, Binding: st}
-	if st.Enrolled {
+	if st.Enrolled && !st.NeedsReview {
 		caps, err := h.Engine.Capabilities()
 		if err != nil {
 			resp.Code = CodeEngine

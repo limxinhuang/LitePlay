@@ -124,6 +124,7 @@ type Event struct {
 
 // Response 是宿主打回管理器的应答。
 type Response struct {
+	Pair         *PairInfo                 `json:"pair,omitempty"`
 	Protocol     string                    `json:"protocol"`
 	RequestID    string                    `json:"requestId"`
 	Code         string                    `json:"code"`

@@ -40,7 +40,12 @@ class HelloInfo {
   final String serviceIdent;
 }
 
+abstract interface class PairingClient {
+  Future<Map<String,dynamic>> pair(String action, {String confirm = ''});
+}
+
 class BindingInfo {
+  final bool needsReview;
   BindingInfo.fromJson(Map<String, dynamic> j)
       : alias = (j['binding'] as Map<String, dynamic>?)?['alias'] as String? ?? '',
         fingerprint =
@@ -48,6 +53,7 @@ class BindingInfo {
         relayHost =
             (j['binding'] as Map<String, dynamic>?)?['relayHost'] as String? ?? '',
         expires = (j['binding'] as Map<String, dynamic>?)?['expires'] as int? ?? 0,
+        needsReview = j['needsReview'] == true,
         enrolled = j['enrolled'] as bool? ?? false,
         deviceAlias = j['deviceAlias'] as String? ?? '';
   final String alias;

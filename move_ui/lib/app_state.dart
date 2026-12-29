@@ -45,7 +45,34 @@ class AppState extends ChangeNotifier {
   bool busy = false;
 
   bool get connected => connection == 'connected';
-  bool get enrolled => binding?.enrolled ?? false;
+  bool get enrolled => binding?.enrolled == true && binding?.needsReview != true;
+  Map<String,dynamic> pairing = {};
+  bool checkingPair = false;
+  bool get pairAvailable => _client is PairingClient;
+  Future<void> pair(String action) => _guard(() async {
+    final client = _client as PairingClient;
+    pairing = await client.pair(action, confirm:action == 'confirm' ? binding!.fingerprint : '');
+    if (action == 'confirm' || action == 'cancel') {
+      await refreshStatus();
+    }
+  });
+
+  Future<void> _pairStatus() async {
+    final client = _client;
+    if(client is! PairingClient || checkingPair || busy || binding != null)return;
+    checkingPair=true;
+    try {
+      final next = await (client as PairingClient).pair('status');
+      if(client!=_client||busy||binding!=null)return;
+      if(next['state']!=pairing['state'] || next['code']!=pairing['code']) {
+        pairing=next;
+        if(next['state']=='approved'||next['state']=='failed')await refreshStatus();
+        notifyListeners();
+      }
+    } catch (_) {
+      if(client==_client) { pairing={'state':'failed'}; notifyListeners(); }
+    } finally {checkingPair=false;}
+  }
   bool get canMove => caps?.canMove ?? false;
 
   Future<void> connect() async {
@@ -60,6 +87,7 @@ class AppState extends ChangeNotifier {
       }
       connection = 'connected';
       await refreshStatus();
+      if(binding==null && !hello!.bound)await _pairStatus();
       await refreshTasks();
       _since = hello!.nextSeq;
       _poll?.cancel();
@@ -76,6 +104,7 @@ class AppState extends ChangeNotifier {
     _poll = null;
     _client?.close();
     _client = null;
+    pairing={};
     connection = 'disconnected';
     hello = null;
     binding = null;
@@ -108,11 +137,14 @@ class AppState extends ChangeNotifier {
       final (b, c) = await _client!.status();
       binding = b;
       caps = c;
+      if (enrolled && page == null) {
+        try {page = await _client!.dirs();}catch(e){error=e.toString();}
+      }
     } catch (e) {
       // 未导入绑定时 status 报错是正常状态。
       binding = null;
       caps = null;
-      if (e is HostException && e.code == 'ENGINE_ERROR') {
+      if (e is HostException && e.code == 'ENGINE_ERROR' && hello?.bound!=true) {
         error = '';
       } else {
         error = e.toString();
@@ -273,6 +305,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> forget() => _guard(() async {
         await _client!.forget();
+        pairing={};
         selected = [];
         mode = "copy";
         binding = null;
@@ -282,6 +315,9 @@ class AppState extends ChangeNotifier {
       });
 
   Future<void> _pollEvents() async {
+    if (pairing['state']=='waiting'||pairing['state']=='connecting') {
+      unawaited(_pairStatus());
+    }
     if (_client == null || busy) return;
     try {
       final (evs, next) = await _client!.events(_since);

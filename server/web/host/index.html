@@ -34,14 +34,11 @@
 <aside>
   <div class="brand"><img src="/icon.svg" alt="">LitePlay</div>
   <nav aria-label="管理中心">
-<a href="#overview" ><svg aria-hidden="true"><use href="#i-pulse"/></svg>概览</a>
+<a href="#overview" ><svg aria-hidden="true"><use href="#i-pulse"/></svg>首页</a>
 <a href="#library" ><svg aria-hidden="true"><use href="#i-folder"/></svg>媒体库</a>
-<a href="#devices" ><svg aria-hidden="true"><use href="#i-devices"/></svg>设备</a>
-<a href="#remote" ><svg aria-hidden="true"><use href="#i-net"/></svg>远程播放</a>
-<a href="#disk" class="systemLink"><svg aria-hidden="true"><use href="#i-disk"/></svg>媒体硬盘</a>
-<a href="#samba" class="systemLink"><svg aria-hidden="true"><use href="#i-server"/></svg>文件共享</a>
-<a href="#settings" class="systemLink"><svg aria-hidden="true"><use href="#i-shield"/></svg>系统设置</a>
-<a href="#settings" id="mobileSystem"><svg aria-hidden="true"><use href="#i-shield"/></svg>系统</a>
+<a href="#move"><svg aria-hidden="true"><use href="#i-copy"/></svg>视频搬移</a>
+<a href="#devices"><svg aria-hidden="true"><use href="#i-devices"/></svg>设备</a>
+<a href="#settings" id="settingsNav"><svg aria-hidden="true"><use href="#i-shield"/></svg>设置</a>
   </nav>
   <div class="railEnd"><div id="hostAddress"></div><button id="logout" class="plain"><svg aria-hidden="true"><use href="#i-leave"/></svg>退出登录</button></div>
 </aside>
@@ -55,7 +52,7 @@
   <div class="pageTitle"><h1 id="pageTitle">服务概览</h1>
     <button id="add" class="primary" hidden><svg aria-hidden="true"><use href="#i-plus"/></svg>添加设备</button>
   </div>
-  <div id="systemTabs" hidden><a href="#settings">系统设置</a><a href="#disk">媒体硬盘</a><a href="#samba">文件共享</a></div>
+  <div id="systemTabs" hidden><a href="#remote">远程播放</a><a href="#settings">系统设置</a><a href="#disk">媒体硬盘</a><a href="#samba">文件共享</a></div>
   <p id="notice" role="alert" hidden></p>
   <section id="offline" class="panel formCard" hidden>
     <h2 id="headline"></h2><p id="summary"></p>
@@ -96,10 +93,24 @@
 <label for="secret" id="secretLabel">独立共享密码</label>
 <input id="secret" type="password" minlength="12" maxlength="100" autocomplete="new-password" placeholder="至少 12 位">
 <div class="formButtons"><button class="primary" id="share">应用共享</button><button id="smbpassword">保存密码</button></div>
-<p><a href="#remote">视频搬移：把 Windows 上的视频安全搬入这块硬盘 →</a></p>
+<p><a href="#move">配置 Windows 视频搬移 →</a></p>
 </section></div>
   <div data-page="remote" hidden>
-    <section class="panel formCard diagnostic">
+    <section class="panel formCard">
+<h2><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3q-8 9 0 18 8-9 0-18"/></svg>远程播放 <em class="off" id="relayState">未绑定</em></h2>
+<p id="relayNote">只允许已配对的设备观看，管理和共享保留在家庭网络。</p>
+<div class="relayFields">
+<div><label for="linkFile">中转绑定文件 · 仅首次或换绑时选择</label>
+<input type="file" id="linkFile" accept=".lpr"></div>
+<div><label for="relayLimit">每月播放上限（GB）</label>
+<input id="relayLimit" type="number" min="1" max="1000" step="1" value="10"></div>
+<div><label for="relayMode">访问方式</label>
+<select id="relayMode"><option value="off">仅限家庭网络</option><option value="on">允许远程播放</option></select></div>
+</div>
+<p id="relayUsage"></p>
+<div class="formButtons"><button class="primary" id="saveRelay" disabled>保存远程设置</button><button id="checkRelay">检查连接</button></div>
+</section>
+<details id="diagnostics" class="panel formCard fold"><summary>测速与播放诊断</summary>    <section class="diagnostic">
       <h2><svg aria-hidden="true"><use href="#i-pulse"/></svg>中转测速 <em id="testState">未测速</em></h2>
       <p>家庭服务器 → 公网中转 → 家庭服务器。每次最多发送 4 MiB 合成数据，计入月度额度。手机网络和 VPN 需另测。</p>
       <div class="measure">
@@ -121,24 +132,30 @@
         <p id="bitrate" aria-live="polite">按十进制 GB 估算，数据只在本页计算。</p>
       </details>
     </section>
-    <section class="panel formCard">
-<h2><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3q-8 9 0 18 8-9 0-18"/></svg>远程播放 <em class="off" id="relayState">未绑定</em></h2>
-<p id="relayNote">只允许已配对的设备观看，管理和共享保留在家庭网络。</p>
-<div class="relayFields">
-<div><label for="linkFile">中转绑定文件 · 仅首次或换绑时选择</label>
-<input type="file" id="linkFile" accept=".lpr"></div>
-<div><label for="relayLimit">每月播放上限（GB）</label>
-<input id="relayLimit" type="number" min="1" max="1000" step="1" value="10"></div>
-<div><label for="relayMode">访问方式</label>
-<select id="relayMode"><option value="off">仅限家庭网络</option><option value="on">允许远程播放</option></select></div>
-</div>
-<p id="relayUsage"></p>
-<div class="formButtons"><button class="primary" id="saveRelay" disabled>保存远程设置</button><button id="checkRelay">检查连接</button></div>
-</section>
+</details>
+  </div>
+  <div data-page="move" hidden>
 <section class="panel formCard" id="moveCard">
-<h2><svg aria-hidden="true"><use href="#i-copy"/></svg>视频搬移 <em id="moveState" class="off">已关闭</em></h2>
-<p id="moveNote">默认关闭。开启后仅已绑定的 Windows 电脑可以把视频搬入所选范围；播放不受影响。</p>
-<ul id="moveDeps" class="moveDeps"></ul>
+  <h2><svg aria-hidden="true"><use href="#i-copy"/></svg>从 Windows 接收视频 <em class="off" id="moveState">正在检查</em></h2>
+  <p id="moveNote" role="status">正在检查家庭硬盘和中转连接…</p>
+  <div class="formButtons">
+    <a id="moveFix" href="#settings" class="primary" hidden>去设置</a>
+    <button id="quickEnable" class="primary" hidden>开启接收</button>
+    <button id="showPair" class="primary" hidden>＋ 添加电脑</button>
+  </div>
+  <div id="pairBox" hidden>
+    <h3>添加 Windows 电脑</h3>
+    <p>在电脑上双击 <strong>Start-Move.cmd</strong>，点击「显示配对码」。</p>
+    <div class="pairFields">
+      <div><label for="computerCode">电脑配对码</label><input id="computerCode" type="text" inputmode="numeric" autocomplete="off" placeholder="输入 8 位数字" maxlength="9"></div>
+      <div><label for="computerName">电脑名称</label><input id="computerName" value="公司电脑" maxlength="32"></div>
+      <button class="primary" id="approveComputer">允许连接</button>
+    </div>
+    <p class="pairResult" role="status" id="pairHint"></p>
+  </div>
+</section>
+<section class="panel formCard" id="computers"><h2>已配对的电脑</h2><p id="savedPrint"></p><div id="moveDevices"></div></section>
+<details id="moveOptions" class="panel formCard fold"><summary>接收设置与用量</summary>
 <div class="relayFields">
 <div><label for="moveScope">允许搬入范围</label><select id="moveScope"><option value=".">跟随共享范围</option><option value="Media">仅 Media 文件夹</option></select></div>
 <div><label for="moveMbps">最大速率（Mbps）</label><select id="moveMbps"><option value="2">2</option><option value="5" selected>5</option><option value="10">10</option><option value="20">20</option></select></div>
@@ -147,33 +164,23 @@
 <label class="moveCheck"><input type="checkbox" id="movePriority" checked>播放时暂停搬移</label>
 <label class="moveCheck"><input type="checkbox" id="moveEnabled">允许接收搬移（默认关闭）</label>
 <p id="moveUsage"></p>
-<div class="formButtons"><button class="primary" id="saveMove">保存搬移设置</button><button id="stopMove">停止接收</button></div>
-</section>
-<section class="panel formCard">
-<h2><svg aria-hidden="true"><use href="#i-shield"/></svg>绑定管理</h2>
-<p>一次性绑定文件 10 分钟内有效。请通过已获准的安全方式带到 Windows，不要放入聊天、截图或普通日志。界面永不回显长期密钥。</p>
-<div class="relayFields"><div><label for="moveAlias">Windows 设备别名（1 至 32 字符）</label><input id="moveAlias" maxlength="32" placeholder="如：公司电脑"></div></div>
-<div class="formButtons"><button class="primary" id="moveBind">生成绑定文件</button></div>
-<p id="moveFingerprint" aria-live="polite"></p>
-<h3>待兑换</h3><div id="moveEnrollments"></div>
-<h3>已绑定设备</h3><div id="moveDevices"></div>
-</section>
-<section class="panel formCard">
-<h2><svg aria-hidden="true"><use href="#i-net"/></svg>接收队列</h2>
-<p>默认隐藏片名与目录；已登录管理员可展开本地详情。</p>
-<div id="moveBatches"></div>
-</section>
-<section class="panel formCard">
-<h2><svg aria-hidden="true"><use href="#i-disk"/></svg>清理暂存</h2>
-<p>只清理归属可证的未提交暂存与已过保留期的保护副本，不递归清理用户目录，不删除完成文件。</p>
+<div class="formButtons"><button class="primary" id="saveMove">保存搬移设置</button><button id="stopMove" hidden>停止接收</button></div>
+
+<ul id="moveDeps" class="moveDeps"></ul>
+</details>
+<details class="panel formCard fold" id="legacyBind"><summary>使用绑定文件配对</summary>
+<p>无法使用配对码时，可以下载一次性文件，10 分钟内在 Windows 导入。请妥善保管。</p>
+<div><label for="moveAlias">电脑名称</label><input id="moveAlias" maxlength="32" placeholder="公司电脑"></div>
+<div class="formButtons"><button id="moveBind">生成绑定文件</button></div>
+<p id="moveFingerprint" aria-live="polite"></p><div id="moveEnrollments"></div>
+</details>
+<details class="panel formCard fold" id="moveRecords"><summary>传输记录与清理</summary>
+<div id="moveBatches"></div><h3>清理暂存</h3>
+<p>只清理未完成的暂存和已过保护期的副本，已完成的视频保留。</p>
 <div id="moveStaging"></div>
-</section>
-<section class="panel formCard">
-<h2><svg aria-hidden="true"><use href="#i-refresh"/></svg>媒体刷新</h2>
-<p>文件正式发布后按现有目录按需读取规则可见。合并触发一次统计刷新；扫描失败不影响已发布视频，禁止因此重传或覆盖。</p>
 <div class="formButtons"><button id="moveScan">刷新媒体库统计</button></div>
 <p id="moveScanHint" role="status"></p>
-</section>
+</details>
   </div>
   <div data-page="settings" hidden>
     <section class="panel formCard">

@@ -25,7 +25,7 @@ import (
 	"liteplay/server/internal/movesource"
 )
 
-const engineBuild = "m20-2003"
+const engineBuild = "m20-2004"
 
 func defaultDataDir() string {
 	if runtime.GOOS == "windows" {
@@ -539,6 +539,14 @@ func runServe(e *movesource.Engine, dataDir string, service bool) error {
 		return err
 	}
 	h.ServiceIdent = account
+	if exe, err := os.Executable(); err == nil {
+		path := filepath.Join(filepath.Dir(exe), "relay-address.txt")
+		if st, err := os.Lstat(path); err == nil && st.Mode().IsRegular() && st.Size() <= 64 {
+			if raw, err := os.ReadFile(path); err == nil {
+				h.PairAddress = strings.TrimSpace(string(raw))
+			}
+		}
+	}
 	p, err := movehost.ListenPipe(dataDir, ownerSID)
 	if err != nil {
 		h.Close()

@@ -27,8 +27,12 @@ async function run(){
     await page.click('#enter');
     await page.waitForSelector('#home');
     const visit=async name=>{
-      await page.click('nav a[href="#'+name+'"]:visible');
+      if(['remote','disk','samba'].includes(name)){
+        await page.click('nav a[href="#settings"]');
+        await page.click('#systemTabs a[href="#'+name+'"]');
+      }else await page.click('nav a[href="#'+name+'"]:visible');
       await page.waitForSelector('[data-page="'+name+'"]:visible');
+      await page.waitForSelector('nav a[href="#'+(['disk','samba','remote'].includes(name)?'settings':name)+'"][aria-current]');
     };
     await page.waitForSelector('#dashboard');
     await page.waitForSelector('#percent:not(:empty)');
@@ -56,14 +60,16 @@ async function run(){
     await page.waitForFunction(()=>document.querySelector('#relayState').textContent==='等待连接');
     await page.reload();
     await page.waitForFunction(()=>document.querySelector('#relayLimit').value==='15');
+    if(!await page.isVisible('#probe'))await page.click('#diagnostics>summary');
     await page.click('#probe');
     await page.waitForFunction(()=>document.querySelector('#testState').textContent==='未完成');
     await page.route('**/admin/api/relay-test',route=>route.fulfill({
       json:{status:'ok',bytes:4194304,mbps:9.5,firstMS:80}
     }));
+    if(!await page.isVisible('#probe'))await page.click('#diagnostics>summary');
     await page.click('#probe');
     await page.waitForFunction(()=>document.querySelector('#probeSpeed').textContent==='9.50');
-    await page.click('summary');
+    await page.click('.diagnostic summary');
     await page.fill('#movieSize','12');
     await page.fill('#movieTime','120');
     assert.match(await page.textContent('#bitrate'),/13\.3 Mbps/);
@@ -74,8 +80,9 @@ async function run(){
     await page.selectOption('#relayMode','off');
     await page.click('#saveRelay');
     await page.waitForFunction(()=>document.querySelector('#relayState').textContent==='已关闭');
-    // E3：视频搬移卡片（远程播放页下，默认关闭）。
-    await visit('remote');
+    assert.equal(await page.locator('nav a:visible').count(),5);
+    await visit('move');
+    await page.click('#moveOptions>summary');
     await page.waitForFunction(()=>document.querySelector('#moveState').textContent==='已关闭');
     assert.match(await page.textContent('#moveDeps'),/中转已绑定/);
     assert.match(await page.textContent('#moveDeps'),/✓ 目标卷可写/);
@@ -88,6 +95,7 @@ async function run(){
     assert.equal(await page.inputValue('#relayLimit'),'15');
     assert.match(await page.textContent('#moveUsage'),/20\.00 GB/);
     // 签发一次性绑定文件：只下载，页面永不回显秘密。
+    await page.click('#legacyBind>summary');
     await page.fill('#moveAlias','公司电脑');
     const [download]=await Promise.all([page.waitForEvent('download'),page.click('#moveBind')]);
     assert.equal(download.suggestedFilename(),'liteplay-binding.lpmove');
@@ -107,11 +115,34 @@ async function run(){
     assert.match(await page.textContent('#moveBatches'),/暂无接收批次/);
     assert.match(await page.textContent('#moveStaging'),/没有需要清理的暂存/);
     // 媒体刷新与停止接收。
+    await page.click('#moveRecords>summary');
     await page.click('#moveScan');
     await page.waitForFunction(()=>document.querySelector('#moveScanHint').textContent.length>0);
     await page.click('#stopMove');
     await page.waitForFunction(()=>document.querySelector('#moveState').textContent==='已关闭');
     await shot('panel-move');
+    await page.route('**/host/relay-status',route=>route.fulfill({json:{online:true,bound:true,enabled:true,used:0,limit:15}}));
+    await page.click('#refresh');
+    await page.click('#quickEnable');
+    await page.waitForSelector('#computerCode');
+    for(const id of ['moveOptions','moveRecords','legacyBind']) await page.click('#'+id+'>summary');
+    await page.evaluate(()=>window.scrollTo(0,0));
+    await page.waitForSelector('#feedback',{state:'hidden'});
+    for(const width of [320,375,1280]){
+      await page.setViewportSize({width,height:820});
+      await shot('ready-'+width);
+    }
+    await page.fill('#computerCode','1234 5678');
+    const pairRequest=page.waitForRequest('**/admin/api/move-pair');
+    await page.click('#approveComputer');
+    assert.equal((await pairRequest).postDataJSON().pairCode,'12345678');
+    await page.waitForFunction(()=>document.querySelector('#feedback').textContent.includes('没有找到此配对码'));
+    await page.fill('#computerCode','1234 5678');
+    await page.route('**/admin/api/move-pair',route=>route.fulfill({json:{fingerprint:'1111-2222-3333-4444'}}));
+    await page.click('#approveComputer');
+    await page.waitForFunction(()=>document.querySelector('#pairHint').textContent.includes('1111-2222-3333-4444'));
+    assert.equal(await page.inputValue('#computerCode'),'');
+    await page.unroute('**/admin/api/move-pair');
     await page.goto(url+'/admin');
     assert.equal(page.url(),url+'/');
     await page.waitForSelector('#dashboard');
@@ -125,7 +156,10 @@ async function run(){
       await shot('library-'+width);
       await visit('remote');
       await shot('remote-'+width);
+      assert.equal(await page.isVisible('#moveCard'),false);
+      await visit('move');
       assert.equal(await page.isVisible('#moveCard'),true);
+      await shot('move-'+width);
       await visit('settings');
       await shot('settings-'+width);
       await page.click('#systemTabs a[href="#disk"]');

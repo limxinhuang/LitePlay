@@ -66,14 +66,14 @@ class _HomePageState extends State<HomePage> {
             icon: const Icon(Icons.settings_outlined),
             onPressed: () => showDialog<void>(context: context, builder: (_) => const ServiceDialog()),
           ),
-          if (s.connected)
+          if (s.connected && (s.binding!=null || (s.hello?.bound==true && s.error.isNotEmpty)))
             IconButton(
               tooltip: '更换绑定',
               icon: const Icon(Icons.swap_horiz),
               onPressed: s.busy ? null : () async {
                 final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
                   title: const Text('更换搬移绑定？'),
-                  content: const Text('将移除本机搬移凭据，保留媒体和历史任务。请先核对未完成的批次，并在管理中心撤销旧电脑授权。更换后需要重新导入绑定文件。'),
+                  content: const Text('将移除本机搬移凭据，保留媒体和历史任务。请先核对未完成的批次，并在管理中心撤销旧电脑授权。移除后可以重新配对。'),
                   actions: [
                     TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
                     FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('移除本机绑定')),
@@ -93,7 +93,7 @@ class _HomePageState extends State<HomePage> {
       ),
       body: Column(
         children: [
-          _ConnectionBar(state: s),
+          if(s.enrolled) _ConnectionBar(state: s),
           if (s.error.isNotEmpty)
             Container(
               key: const Key('error-banner'),
@@ -105,7 +105,7 @@ class _HomePageState extends State<HomePage> {
           Expanded(
             child: !s.connected
                 ? _ConnectPrompt(state: s)
-                : (s.binding?.enrolled != true
+                : (!s.enrolled
                     ? _BindingPanel(state: s)
                     : LayoutBuilder(builder: (context, c) {
                         final wide = c.maxWidth >= 720;
@@ -127,8 +127,8 @@ class _HomePageState extends State<HomePage> {
                         );
                       })),
           ),
-          if (s.connected) _SubmitBar(state: s),
-          if (s.connected && s.tasks.isNotEmpty)
+          if (s.enrolled) _SubmitBar(state: s),
+          if (s.enrolled && s.tasks.isNotEmpty)
             SizedBox(height: 220, child: _TaskList(state: s)),
         ],
       ),
@@ -146,15 +146,15 @@ class _ConnectPrompt extends StatelessWidget {
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         const Icon(Icons.dns_outlined, size: 48, color: muted),
         const SizedBox(height: 12),
-        Text(state.connection == 'connecting' ? '正在连接搬移宿主…' : '未连接搬移宿主',
+        Text(state.connection == 'connecting' ? '正在启动…' : '还没有连接到本机后台',
             style: const TextStyle(fontSize: 16, color: textInk)),
         const SizedBox(height: 8),
-        const Text('请先在本机启动 liteplay-move serve，再连接。', style: TextStyle(color: muted)),
+        const Text('请用 Start-Move.cmd 打开，保留最小化窗口。', style: TextStyle(color: muted)),
         const SizedBox(height: 16),
         FilledButton(
           key: const Key('connect-button'),
           onPressed: state.connection == 'connecting' ? null : state.connect,
-          child: const Text('连接宿主'),
+          child: const Text('重新连接'),
         ),
       ]),
     );
@@ -170,7 +170,7 @@ class _ConnectionBar extends StatelessWidget {
     final h = state.hello;
     final b = state.binding;
     final c = state.caps;
-    final online = state.connected;
+    final online = state.caps != null;
     return Container(
       key: const Key('connection-bar'),
       color: panel,
@@ -182,12 +182,11 @@ class _ConnectionBar extends StatelessWidget {
           Text(b?.alias.isNotEmpty == true ? b!.alias : '未绑定',
               style: const TextStyle(fontWeight: FontWeight.w600, color: textInk)),
           const SizedBox(width: 6),
-          Text(online ? '在线' : '离线', style: TextStyle(color: online ? okGreen : muted)),
+          Text(online ? '家庭硬盘在线' : '等待连接', style: TextStyle(color: online ? okGreen : muted)),
         ]),
-        if (h != null)
-          Text('模式：${h.mode == 'service' ? '服务' : '当前用户'}', style: const TextStyle(color: muted)),
+
         if (c != null) ...[
-          Text('磁盘：${shortId(c.volumeId)}', style: const TextStyle(color: muted)),
+
           Text('剩余：${humanBytes(c.freeBytes)}', style: const TextStyle(color: muted)),
           Text('上限：${c.maxMbps} Mbps', style: const TextStyle(color: muted)),
           Row(mainAxisSize: MainAxisSize.min, children: [
@@ -213,6 +212,7 @@ class _BindingPanel extends StatefulWidget {
 
 class _BindingPanelState extends State<_BindingPanel> {
   final _alias = TextEditingController(text: '公司电脑');
+  bool useFile=false;
   String _bindingPath = '';
 
   @override
@@ -225,19 +225,59 @@ class _BindingPanelState extends State<_BindingPanel> {
   Widget build(BuildContext context) {
     final s = widget.state;
     final b = s.binding;
+    final status=s.pairing['state'];
+    final waiting=status=='waiting';
+    final connecting=status=='connecting';
+    final code=s.pairing['code'] as String? ?? '';
+    final review=b?.needsReview==true;
+    final showFile=useFile||!s.pairAvailable||b!=null;
+    if(b==null && s.hello?.bound==true && s.error.isNotEmpty){
+      return Center(child:FilledButton(onPressed:s.busy?null:s.refreshStatus,child:const Text('重新连接家庭硬盘')));
+    }
     return Center(
       child: SingleChildScrollView(
+        padding:const EdgeInsets.all(18),
         child: Container(
-          constraints: const BoxConstraints(maxWidth: 520),
-          color: panel,
-          padding: const EdgeInsets.all(20),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-            const Text('绑定家庭媒体盘', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: textInk)),
-            const SizedBox(height: 8),
-            const Text('在树莓派管理中心生成一次性绑定文件（10 分钟内有效），'
-                '通过已获准的安全方式带到本机。不要将绑定文件放入聊天、截图或普通日志。',
-                style: TextStyle(color: muted, fontSize: 13)),
-            const SizedBox(height: 12),
+          constraints: const BoxConstraints(maxWidth: 510),
+          decoration:BoxDecoration(color:panel,borderRadius:BorderRadius.circular(24),border:Border.all(color:const Color(0xffdce6fa))),
+          padding: const EdgeInsets.all(28),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+            const Icon(Icons.devices,size:48,color:accentBlue),
+            const SizedBox(height:16),
+            Text(review?'确认家庭硬盘':showFile?'使用绑定文件':waiting?'在家里输入配对码':'连接家庭硬盘',
+              textAlign:TextAlign.center,style:const TextStyle(fontSize:24,fontWeight:FontWeight.w700,color:textInk)),
+            const SizedBox(height:16),
+            if(review) ...[
+              const Text('请对照管理中心「视频搬移」显示的家庭指纹。确认一致后，这台电脑才能查看目录和传输视频。',style:TextStyle(color:muted)),
+              const SizedBox(height:16),
+              Text(b!.fingerprint, textAlign:TextAlign.center,style:const TextStyle(color:accentBlue,fontWeight:FontWeight.w700,fontSize:19)),
+              const SizedBox(height:20),
+              FilledButton(key:const Key('confirm-computer'),onPressed:s.busy?null:()=>s.pair('confirm'),child:const Text('指纹一致，确认连接')),
+              TextButton(onPressed:s.busy?null:s.forget,child:const Text('不一致，移除此配对')),
+            ] else if (!showFile) ...[
+              if(waiting && code.length==8)...[
+                Container(
+                  padding:const EdgeInsets.symmetric(vertical:16),
+                  decoration:BoxDecoration(color:background,borderRadius:BorderRadius.circular(16)),
+                  child:Text('${code.substring(0,4)}  ${code.substring(4)}',key:const Key('computer-code'),textAlign:TextAlign.center,
+                    style:const TextStyle(color:accentBlue,fontSize:34,fontWeight:FontWeight.w700,letterSpacing:2))),
+                const SizedBox(height:18),
+                const Text('在家打开管理中心 → 视频搬移，输入上面的数字，点击「允许连接」。请保持这台电脑联网，配对码最多有效 12 小时。',style:TextStyle(color:textInk,height:1.6)),
+                const SizedBox(height:10),
+                Text('家庭指纹  ${s.pairing['fingerprint']}',textAlign:TextAlign.center,style:const TextStyle(color:muted)),
+              ] else ...[
+                Text(connecting?'正在连接家庭服务器…':status=='failed'?'连接已断开或未能配对。请确认树莓派已升级至 2004，文件共享已开启，中转在线。':'将这台电脑上的视频送到家里的硬盘。首次连接需要在家庭管理中心批准一次，无需填写地址或密码。',style:const TextStyle(color:muted,height:1.6)),
+                const SizedBox(height:20),
+                FilledButton(key:const Key('start-pair'),onPressed:s.busy||connecting?null:()=>s.pair('start'),child:Text(status=='failed'?'重新获取配对码':'显示配对码')),
+              ],
+              if (waiting||connecting)
+                TextButton(onPressed:s.busy?null:()=>s.pair('cancel'),child:const Text('取消配对'))
+              else
+                TextButton(onPressed:()=>setState(()=>useFile=true),child:const Text('使用绑定文件')),
+            ] else ...[
+            const Text('在管理中心生成一次性绑定文件，10 分钟内导入并完成连接。',style:TextStyle(color:muted)),
+            const SizedBox(height:12),
+            if (b==null && s.pairAvailable)TextButton(onPressed:()=>setState(()=>useFile=false),child:const Text('返回配对码')),
             if (b == null) ...[
               Row(children: [
                 Expanded(
@@ -278,6 +318,7 @@ class _BindingPanelState extends State<_BindingPanel> {
                 child: const Text('兑换设备凭据'),
               ),
             ],
+            ],
           ]),
         ),
       ),
@@ -314,7 +355,7 @@ class _ThisPC extends StatelessWidget {
         const Divider(),
         Expanded(
           child: state.selected.isEmpty
-              ? const Center(child: Text('尚未选择文件', style: TextStyle(color: muted)))
+              ? const Center(child: Text('点击「添加视频」选择本机文件', style: TextStyle(color: muted)))
               : ListView.builder(
                   key: const Key('selected-list'),
                   itemCount: state.selected.length,
@@ -394,7 +435,7 @@ class _HomeDisk extends StatelessWidget {
             ],
           ]),
           const SizedBox(height: 4),
-          Text('当前目录引用：${shortId(page.dirId)}', style: const TextStyle(color: muted, fontSize: 11)),
+          Text('当前打开的文件夹就是传输目标', style: const TextStyle(color: muted, fontSize: 11)),
           const Divider(),
           Expanded(
             child: page.entries.isEmpty
