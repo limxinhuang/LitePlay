@@ -6,7 +6,7 @@ if [[ "$(uname -s)" != Darwin ]]; then
   echo "需要 macOS 构建机和 Xcode。" >&2
   exit 2
 fi
-for tool in flutter xcodebuild xcrun pod; do
+for tool in flutter xcodebuild xcrun pod python3; do
   command -v "$tool" >/dev/null || { echo "缺少 $tool" >&2; exit 2; }
 done
 xcodebuild -version
@@ -40,4 +40,6 @@ for framework in "$app"/Contents/Frameworks/*.framework; do
   check_binary "$framework/$name"
 done
 echo "已完成构建及 Intel 切片检查。仍需在目标 Mac 验证播放。"
-echo "$app"
+archive=build/macos/LitePlay-macOS.zip
+ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
+python3 -B ../deploy/publish.py macos "$archive"

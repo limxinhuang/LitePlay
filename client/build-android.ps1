@@ -8,8 +8,7 @@ $env:ANDROID_SDK_ROOT=$AndroidSdk
 $env:Path="$FlutterRoot\bin;$AndroidSdk\platform-tools;$env:Path"
 # 只构建 Android 源集，避免 Windows 插件需要符号链接权限。
 $stage="$env:LOCALAPPDATA\LitePlay\android-build"
-$dest="$env:LOCALAPPDATA\LitePlay\apk"
-New-Item -ItemType Directory -Force $stage,$dest | Out-Null
+New-Item -ItemType Directory -Force $stage | Out-Null
 Push-Location $PSScriptRoot
 try {
     Copy-Item pubspec.yaml,pubspec.lock -Destination $stage -Force
@@ -51,6 +50,5 @@ try {
         if($archive.Entries.FullName -match '^lib/x86'){throw '存在不完整的 x86 库'}
     } finally { $archive.Dispose() }
     & "$AndroidSdk\build-tools\36.0.0\apksigner.bat" verify $apk
-    Copy-Item -LiteralPath $apk -Destination "$dest\LitePlay-android-test.apk" -Force
-    Write-Output 'Android 手机和电视通用测试 APK 构建完成'
+    python -B "$PSScriptRoot\..\deploy\publish.py" android $apk
 } finally { Pop-Location }

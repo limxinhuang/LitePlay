@@ -38,12 +38,10 @@ bash ~/install-liteplay.sh
 用项目要求的 Go 版本与 Python cryptography 在 Windows PowerShell 中运行。构建号必须递增，发行时首次安装只需分发 sh，已有 M13 的设备只需 lpu。默认签名密钥保存在当前电脑的 `%LOCALAPPDATA%\LitePlay\signing\release.key`，需要安全备份，不能随包发送。更换密钥会使旧设备拒绝新包。稳定启动器、证书和 systemd 单元由首次安装器管理，网页更新包含服务端、网页、管理进程和共享逻辑。
 
 ```powershell
-$env:GOOS="linux"
-$env:GOARCH="arm64"
-$env:CGO_ENABLED="0"
-go -C server build -trimpath -ldflags="-s -w" -o "$env:TEMP/liteplay-arm64" .
-python deploy/linux/build-appliance.py "$env:TEMP/liteplay-arm64" "$HOME/tmp/LitePlay-build" 1301
+python build.py pi
 ```
+
+产物写入 `releases/RaspberryPi/`。该入口只用已有密钥，构建号按本地升级包递增。换构建机时参见[打包说明](../README.md#构建和发布)。首次创建独立签名身份时才使用底层脚本的显式输出模式 `python deploy/linux/build-appliance.py <ARM64程序> <新目录> <构建号>`。
 
 ## M12 手动启动版，已安装 M13 可跳过以下步骤
 

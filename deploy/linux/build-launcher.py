@@ -4,6 +4,8 @@ import base64
 import gzip
 import hashlib
 from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
 
 
 def build(source, program, output):
@@ -29,10 +31,19 @@ def build(source, program, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("program",type=Path)
-    parser.add_argument("output",type=Path)
+    parser.add_argument("output",type=Path,nargs="?")
     parser.add_argument("--samba-output", type=Path)
     args = parser.parse_args()
-    build(Path(__file__).with_name("liteplay.sh"), args.program, args.output)
+    source = Path(__file__).with_name("liteplay.sh")
+    if args.output:
+        build(source, args.program, args.output)
+    else:
+        sys.path.insert(0, str(source.resolve().parents[1]))
+        from publish import publish
+        with TemporaryDirectory() as temp:
+            output = Path(temp) / "liteplay.sh"
+            build(source, args.program, output)
+            publish("launcher", {output.name: output})
     if args.samba_output:
         text = Path(__file__).with_name("setup-samba.sh").read_text(encoding="utf-8")
         with args.samba_output.open("xb") as f:

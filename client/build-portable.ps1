@@ -28,6 +28,7 @@ function Expand-LitePlayDependency($name,$url,$sha) {
     & $SevenZip x $archive "-o$cache\$name" -aoa -bso0
 }
 
+$package=$null
 Push-Location $PSScriptRoot
 try{
     dart pub get --enforce-lockfile
@@ -69,7 +70,25 @@ try{
     } elseif(!(Test-Path "$dest\LitePlay.exe")){throw '首次构建请勿使用 -DartOnly'}
     Copy-Item build/flutter_assets -Recurse -Destination "$dest\data" -Force
     Copy-Item build/windows/app.so -Destination "$dest\data" -Force
-    Write-Output 'LitePlay Windows 客户端构建完成'
+    # 验收脚本继续使用本机运行目录。发行包只收集已知运行库和本轮资源。
+    $package=Join-Path $cache ([guid]::NewGuid().ToString('N'))
+    $app="$package\player"
+    New-Item -ItemType Directory -Path "$app\data" -Force | Out-Null
+    Copy-Item "$dest\LitePlay.exe","$dest\flutter_windows.dll","$dest\libmpv-2.dll","$dest\license.windows_flutter.md" -Destination $app
+    foreach ($lib in Get-ChildItem "$cache\angle\*.dll") {
+        Copy-Item -LiteralPath (Join-Path $dest $lib.Name) -Destination $app
+    }
+    Copy-Item "$dest\data\icudtl.dat","build\windows\app.so" -Destination "$app\data"
+    Copy-Item build\flutter_assets -Recurse -Destination "$app\data"
+    $archive="$package\LitePlay-Player-x64.zip"
+    [IO.Compression.ZipFile]::CreateFromDirectory($app,$archive)
+    python -B "$PSScriptRoot\..\deploy\publish.py" player $archive
 } finally {
     Pop-Location
+    if ($package -and (Test-Path -LiteralPath $package)) {
+        $path=(Resolve-Path -LiteralPath $package).Path
+        if ((Split-Path $path -Parent) -eq $cache -and (Split-Path $path -Leaf) -match '^[0-9a-f]{32}$') {
+            Remove-Item -LiteralPath $path -Recurse -Force
+        }
+    }
 }

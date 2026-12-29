@@ -2,6 +2,26 @@
 
 家庭视频库，包含 Go 服务端、Flutter Windows、Android 和 macOS 客户端工程，以及内置的 iPad Safari 网页。默认只监听 `127.0.0.1:8080`，可在可信家庭网络启用配对。优先原文件直传，网页按需重新封装视频、转换音频和文本字幕。服务端不重新编码视频，不提供公网服务。
 
+## 构建和发布
+
+在已配置工具链的 Windows 上，从项目根目录运行 `python build.py`。默认按顺序构建 Windows 视频搬移、Android 手机电视通用 APK、树莓派 64 位常驻版和 Linux x64 公网中转。每端成功后独立替换 `releases/` 中自己的包，清理同类旧版本并更新 `SHA256SUMS`。如果中途失败，已发布的端保留新包。重新构建失败的端即可。该目录不进 Git，命令不会部署或同步到设备。
+
+| 单独构建 | 输出 |
+| --- | --- |
+| `python build.py windows` | `Windows/LitePlayMove.exe` |
+| `python build.py android` | `Android/LitePlay-版本号-android.apk` |
+| `python build.py pi` | `RaspberryPi/install-liteplay.sh` 和同版 `.lpu` |
+| `python build.py relay` | `Relay/LitePlay-Relay-linux-x64.tar.gz`，不包含私有配置 |
+| `python build.py player` | 可选的 `Windows/LitePlay-Player-x64.zip`，仅连接本机服务 |
+
+需要 Python 3.10+ 和 cryptography、PowerShell 7.3+、Go 1.26.12、Flutter、LLVM-MinGW、Android SDK 等对应工具链。Windows 搬移版默认从 `%LOCALAPPDATA%\LitePlay\relay-address.txt` 读取一行中转 IPv4 和端口，缺失时停止。可用 `pwsh -File move_ui/build-portable.ps1 -RelayAddressFile <地址文件>` 指定。应用包含地址，请勿公开分发。覆盖前请退出从发布目录启动的应用。
+
+树莓派使用项目外已有的签名密钥。默认从本地发布包中最大的构建号递增，最低从 2005 开始。换电脑或清空发布目录后，用 `python build.py pi --number 号码` 显式指定比已部署版本更高的构建号。需要在 Mac 上单独运行 `bash client/build-macos.sh` 构建 macOS 客户端。
+
+## Windows 上看视频
+
+在可信家庭局域网打开[树莓派管理中心](https://pi-server.local:8443/)，进入「设备 → 添加设备」，点击「播放器」后在新标签页输入六位配对码。已经配对的浏览器可以直接进入播放器。播放器入口指向树莓派的局域网 HTTP 8080 端口。Windows 桌面播放器目前只连接本机 `127.0.0.1:8080`。网页和 Windows 桌面播放器都未接入公网中转。视频搬移的八位配对码仅用于传文件。
+
 ## M20 Windows 视频搬移测试版
 
 Windows x64 直接打开 `LitePlayMove.exe`。关闭窗口后仍在托盘运行，右键托盘图标退出。已有树莓派 2004 的用户只需替换 Windows 应用。
@@ -106,7 +126,7 @@ $ip = Read-Host '请输入电脑的家庭网络 IPv4 地址'
 & "$env:LOCALAPPDATA\LitePlay\bin\liteplay.exe" -media "$HOME\projects\LitePlaySamples" -data "$env:LOCALAPPDATA\LitePlay\data" -lan $ip
 ```
 
-2. 将本机 `%LOCALAPPDATA%\LitePlay\apk\LitePlay-android-test.apk` 安装到自己的 Android 手机或电视。测试包支持 Android 7.0 及以上的 ARM32 和 ARM64 设备，使用本机调试签名，不用于应用商店分发。
+2. 将 `releases/Android/` 下的 APK 安装到自己的 Android 手机或电视。测试包支持 Android 7.0 及以上的 ARM32 和 ARM64 设备，使用本机调试签名，不用于应用商店分发。
 3. 在**运行服务的终端**输入 `pair` 并回车。在 Android 客户端填写电脑 IPv4 地址、设备名称和六位码。每台设备单独生成新码，120 秒后过期，连续试错 5 次需重新生成。配对码请勿截图或分享。不要把终端输出重定向到日志。
 4. 终端输入 `devices` 查看编号。输入例如 `revoke 2` 撤销编号 2。客户端可能还能播放已缓冲的内容。设备端选择“播放设置 → 忘记此服务器并重新配对”只清除本机凭据。服务端撤销记录在重启后仍有效。
 5. 已经配对的设备可直接用同一签名的新版 APK 覆盖安装，保留原有应用数据。不要先卸载或清除数据。服务端地址及配对记录保持不变时无需重新配对。

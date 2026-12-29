@@ -1,4 +1,5 @@
 /.codex-attachments/
+/releases/
 .workbuddy/
 /server/server
 /server/*.exe

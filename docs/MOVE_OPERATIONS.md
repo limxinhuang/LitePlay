@@ -67,7 +67,7 @@
 
 ## 构建与发布
 
-- `move_ui/build-portable.ps1 -Destination <新目录>` 默认生成一个 Windows x64 EXE，使用已缓存的 Flutter、LLVM-MinGW 和 Go 工具链。构建独立服务包才加 `-Split`。标准 Visual Studio 构建可在 move_ui 中执行 `flutter build windows`，宿主程序须另外构建。
+- `python build.py windows` 默认更新 `releases/Windows/LitePlayMove.exe`，依赖已缓存的 Flutter、LLVM-MinGW、Go 和外部公网地址文件。参见[打包说明](../README.md#构建和发布)。需要独立调试目录时执行 `pwsh -File move_ui/build-portable.ps1 -Destination <新目录>`，分体服务版另加 `-Split`。
 - Linux ARM64 由 Go 交叉构建，使用 `build-appliance.py` 和既有私钥签名。没有签名权限时使用 `--unsigned` 生成待签负载。不能把待签文件改名为升级包。
 - 测试矩阵以 [MOVE_ACCEPTANCE.md](MOVE_ACCEPTANCE.md) 为准。临时夹具和 WSL 验证不替代真实 USB 盘、另一台 Samba 客户端、服务账户、家庭 Wi-Fi、公司到家庭中转和长时间连续播放验收。
 

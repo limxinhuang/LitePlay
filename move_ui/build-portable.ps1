@@ -1,7 +1,7 @@
 #Requires -Version 7.3
 # 与播放器使用相同的 Flutter x64 + LLVM-MinGW 工具链。只使用本机已缓存的依赖。
 param(
-    [Parameter(Mandatory)][string]$Destination,
+    [string]$Destination,
     [string]$RelayAddressFile,
     [switch]$Split,
     [string]$FlutterRoot="$HOME\tools\flutter",
@@ -9,8 +9,18 @@ param(
 )
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
-$dest=[IO.Path]::GetFullPath($Destination)
-if (Test-Path -LiteralPath $dest) { throw '请指定新的输出目录，避免混入旧文件。' }
+if ($Destination) {
+    $dest=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
+    if (Test-Path -LiteralPath $dest) { throw '自定义输出请指定新的目录。' }
+} elseif ($Split) {
+    throw '分体调试版请用 -Destination 指定独立的新目录。'
+} elseif (!$RelayAddressFile) {
+    $RelayAddressFile="$env:LOCALAPPDATA\LitePlay\relay-address.txt"
+    if (!(Test-Path -LiteralPath $RelayAddressFile)) { throw '请先用 -RelayAddressFile 指定公网中转地址文件。' }
+}
+if (!(Get-Command go -ErrorAction SilentlyContinue)) {
+    $env:Path="$HOME\tools\go1.26.12\go\bin;$env:Path"
+}
 $address=''
 if($RelayAddressFile){
     $address=(Get-Content -Raw -LiteralPath $RelayAddressFile).Trim()
@@ -23,6 +33,7 @@ $win="$engine\windows-x64-release"
 $cpp="$engine\windows-x64\cpp_client_wrapper"
 $cc="$LlvmRoot\bin\clang++.exe"
 $runner="$PSScriptRoot\windows\runner"
+$stage=$null
 Push-Location $PSScriptRoot
 try {
     flutter pub get --offline --enforce-lockfile
@@ -55,8 +66,15 @@ try {
         go -C $stage mod edit '-require=liteplay/server@v0.0.0' "-replace=liteplay/server=$server"
         $flags='-s -w -H=windowsgui'
         if ($address) { $flags+=" -X main.bundledAddress=$address" }
-        New-Item -ItemType Directory -Path $dest | Out-Null
+        if ($Destination) {
+            New-Item -ItemType Directory -Path $dest | Out-Null
+        } else {
+            $dest=$stage
+        }
         go -C $stage build -mod=mod -trimpath "-ldflags=$flags" -o "$dest\LitePlayMove.exe" .
+        if (!$Destination) {
+            python -B "$PSScriptRoot\..\deploy\publish.py" windows "$dest\LitePlayMove.exe"
+        }
         return
     }
     & $cc -std=c++17 -O2 -static -municode -mwindows -DNDEBUG -DUNICODE -D_UNICODE -DNOMINMAX -D_WIN32_WINNT=0x0A00 -include iterator "-I$cpp\include" "-I$win" "-I$PSScriptRoot\windows" @sources "$obj\manifest.o" "$win\flutter_windows.dll.lib" -ldwmapi -lole32 -lshell32 -ladvapi32 -luuid -o "$obj\LitePlayMove.exe"
@@ -68,4 +86,10 @@ try {
     Copy-Item Start-Move.cmd -Destination $dest
 } finally {
     Pop-Location
+    if ($stage -and (Test-Path -LiteralPath $stage)) {
+        $path=(Resolve-Path -LiteralPath $stage).Path
+        if ((Split-Path $path -Parent) -eq $obj -and (Split-Path $path -Leaf) -match '^[0-9a-f]{32}$') {
+            Remove-Item -LiteralPath $path -Recurse -Force
+        }
+    }
 }

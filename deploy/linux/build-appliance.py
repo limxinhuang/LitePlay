@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
+from tempfile import TemporaryDirectory
 
 from cryptography.hazmat.primitives import serialization as ser
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -79,13 +81,17 @@ def manifest(dest, files):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("binary",type=Path)
-    parser.add_argument("dest",type=Path)
+    parser.add_argument("dest",type=Path,nargs="?",help="省略时发布到 releases/RaspberryPi")
     parser.add_argument("number",type=int)
     parser.add_argument("--keys",type=Path,default=Path(os.environ.get("LOCALAPPDATA",Path.home()/".local/share"))/"LitePlay/signing")
     parser.add_argument("--unsigned",action="store_true",help="仅生成待签负载，不创建或读取密钥")
     parser.add_argument("--existing-key",action="store_true",help="仅用已有项目密钥，缺失时拒绝")
     args = parser.parse_args()
     os.umask(0o077)
+    if args.dest is None:
+        if args.unsigned:
+            parser.error("待签负载请显式指定独立输出目录")
+        args.existing_key = True
     if args.existing_key and not (args.keys/"release.key").is_file():
         parser.error("缺少既有签名密钥，不能生成可升级包")
     if args.unsigned:
@@ -96,4 +102,13 @@ if __name__ == "__main__":
         key=Ed25519PrivateKey.from_private_bytes((args.keys/"release.key").read_bytes())
     else:
         key=keypair(args.keys)
-    build(args.binary,args.dest,args.number,key)
+    if args.dest is not None:
+        build(args.binary,args.dest,args.number,key)
+    else:
+        sys.path.insert(0, str(linux.parent))
+        from publish import publish
+        with TemporaryDirectory() as temp:
+            dest = Path(temp)
+            build(args.binary, dest, args.number, key)
+            names = ["install-liteplay.sh", f"LitePlay-{args.number}.lpu"]
+            publish("pi", {name: dest/name for name in names})

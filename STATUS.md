@@ -1,5 +1,5 @@
 # 开发交接
-最新进度见文末 Windows 单文件版 0.2.0.2005。打开 LitePlayMove.exe 即可，兼容树莓派 2004。见[首次连接](docs/MOVE_OPERATIONS.md)和[中转切换](docs/MOVE_MIGRATION.md)。
+最新进度见文末。项目根目录执行 `python build.py` 更新 `releases/`。当前树莓派包 2005，Windows 搬移应用兼容树莓派 2004。见[打包说明](README.md#构建和发布)、[首次连接](docs/MOVE_OPERATIONS.md)和[中转切换](docs/MOVE_MIGRATION.md)。
 
 M1 至 M4 代码已交付。用户已用上一阶段家庭测试包在 2015 年 MacBook Air（macOS 12.x）和手机上验证样本播放、进度拖动及断点续播。M5 已实现 macOS 客户端工程、Intel Mac 服务端部署示例、外接盘重连和稳定性测试。默认只监听本机。Mac 原生构建、真实挂载、登录启动及整夜运行仍待验收，见 [Mac 指南](docs/MACOS.md)。电视旧版已安装并配对，用户反馈进入媒体库后方向键无响应。Android 0.5.1 已调整电视目录焦点，待电视复测。用户确认手机亮度和进度拖动正常。0.5.2 已将手机右侧纵滑改为直接调节系统媒体音量。用户反馈播放过程中会自动息屏，0.5.3 已启用 Android 播放亮屏，待实机复测。iPad Safari 尚待实测反馈。
 
@@ -752,3 +752,15 @@ Windows amd64，PowerShell 7.7.0，Go 1.26.12，Flutter 3.50.4，Dart 3.14.4，L
 - Windows x64，PowerShell，Go 1.26.12，Flutter 和 LLVM-MinGW。执行 `pwsh -File move_ui/build-portable.ps1 -Destination <临时新目录> -RelayAddressFile <外部公网端点文件>`。首轮 C++ 窗口类与 Win32 MoveWindow 同名，重命名后编译通过。构建后检查产品名称、版本和单文件输出。实际交付 24369664 字节，复制前后 SHA256 均为 F8B1B1ACF647F821E8703C304F3BE1BD1F97A8F9F67CB6B8F899BB2300BE8102。
 - `go -C server test -count=1 ./internal/movehost ./cmd/liteplay-move`、`go -C server vet ./cmd/liteplay-move`、生成的桌面模块 `go vet .` 通过。在 move_ui 下执行 `flutter analyze --no-pub`，指定 LITEPLAY_MOVE_BIN 指向临时构建的宿主并运行 `flutter test --no-pub -r expanded`，全部 23 项通过。
 - 临时 Python/Win32 冒烟脚本仅使用隔离的 LOCALAPPDATA 和新进程。第一次测试强制隐藏窗口导致可见性等待超时，修正启动显示参数后验证正常。最终 EXE 检查首屏和品牌图标、宿主 PID 与窗口进程一致、命名管道 hello 与配对状态、关闭后仍可响应、重复启动恢复以及退出确认后返回 0。未使用用户媒体文件或连接真实家庭端。下一步在已升级 2004 的家庭端验证真实配对、托盘后台长传和断网恢复。
+
+## 2026-12-29 · 整理各端发布文件
+
+- 根目录 `releases/` 按 Windows、Android、RaspberryPi、Relay 分放已发布的单文件搬移应用 0.2.0.2005、手机电视通用 APK 0.8.4+15、树莓派 2004 全新安装脚本和升级包、2003 批次的 Linux x64 中转压缩包。附使用说明和 SHA256SUMS。仅本地保存，已加入 .gitignore。未复制私有配置或绑定文件。
+- Windows x64、PowerShell 7，使用 `Copy-Item`、`Get-FileHash` 比对五个文件与原发布哈希，`aapt dump badging`、`apksigner verify --verbose` 检查 APK 版本、架构与签名。`python -B -` 复核清单、安装器内嵌包与 LPU 逐字节相同、升级签名和 ARM64 架构、中转包内文件及校验值。`git check-ignore -v` 确认忽略目录。全部通过。本轮未重新编译或部署，下一步仍待跨网配对与后台长传实测。
+
+## 2026-12-29 · 各端打包默认更新 releases
+
+- Windows x64、PowerShell 7、Python 3.15、Go 1.26.12、Flutter 和 LLVM-MinGW。运行 `python build.py` 成功发布 Windows 搬移单文件版、Android 0.8.4、树莓派 2005 安装器及签名升级包、Linux x64 中转。原 2004 升级包已替换。中转地址文件保存在当前用户项目外目录。`go version -m` 不显示本次链接地址，改为在两版 EXE 中对照本机地址字节，均匹配。未将地址和密钥纳入 Git。
+- `pwsh -NoProfile -File client/build-android.ps1` 独立构建及签名检查通过，Gradle 仍有弃用提示。`python build.py player` 生成 Windows 本机播放器 ZIP，验证压缩完整性、主程序、运行库、AOT 与本次构建一致。用 Python hashlib 核验六份产物、tarfile 检查中转包内清单与权限。目录中只管理已知包名。通过 `git check-ignore -v` 确认 releases 和 .workbuddy 已忽略。
+- `python -B deploy/test-publish.py -v` 临时目录 4 项通过，覆盖同名替换、旧版本清理、跨端隔离、无效产物及模拟清单替换失败时回退。`python build.py pi --number 2005` 按预期拒绝重复构建号。旧手动启动脚本用临时模拟 ELF 连续发布两次通过。WSL Ubuntu 下 `bash -n client/build-macos.sh` 通过。普通用户运行离线安装测试时模拟目录的所有者不满足安装器检查，WSL 另报用户 systemd 会话启动失败。改用 WSL root 在临时目录运行 `LITEPLAY_DIST="$PWD/releases/RaspberryPi" python3 -B deploy/linux/test-host.py` 全部 7 项通过，未修改系统服务。
+- 本轮没有网络部署、手机同步或真实媒体播放。macOS 仅验证脚本语法。下一步在可信家庭网络验证网页六位码配对和播放，树莓派跨网搬移仍待实机测试。Windows 原生播放器当前只连接本机 8080，网页和 Windows 播放器尚未适配远程中转。
