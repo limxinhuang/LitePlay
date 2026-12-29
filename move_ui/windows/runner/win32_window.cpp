@@ -16,7 +16,11 @@ namespace {
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
+#ifdef LITEPLAY_INTEGRATED
+constexpr const wchar_t kWindowClassName[] = L"LitePlayMoveDesktop";
+#else
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
+#endif
 
 /// Registry key for app theme preference.
 ///

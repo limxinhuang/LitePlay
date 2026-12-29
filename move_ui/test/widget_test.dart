@@ -251,7 +251,7 @@ FakeHost enrolledFake({bool canMove = true}) {
   return f;
 }
 
-Future<AppState> pumpHome(WidgetTester tester, FakeHost fake, {double width = 900}) async {
+Future<AppState> pumpHome(WidgetTester tester, FakeHost fake, {double width = 900, bool integrated = false}) async {
   tester.view.physicalSize = Size(width, 900);
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.resetPhysicalSize);
@@ -259,7 +259,7 @@ Future<AppState> pumpHome(WidgetTester tester, FakeHost fake, {double width = 90
   final state = AppState(() async => fake);
   await tester.pumpWidget(MaterialApp(
     theme: moveTheme(),
-    home: HomePage(state: state),
+    home: HomePage(state: state, integrated: integrated),
   ));
   await tester.pump();
   await tester.pump();
@@ -294,6 +294,18 @@ class CodeHost extends FakeHost implements PairingClient {
 }
 
 void main() {
+  testWidgets('单文件版直接配对，隐藏宿主管理和断开入口', (tester) async {
+    final state = await pumpHome(tester, CodeHost(), integrated: true);
+    expect(find.byKey(const Key('start-pair')), findsOneWidget);
+    expect(find.byKey(const Key('disconnect')), findsNothing);
+    expect(find.byTooltip('Windows 后台服务'), findsNothing);
+    await tester.tap(find.byTooltip('后台运行说明'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('托盘'), findsOneWidget);
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+    await teardownHome(tester, state);
+  });
   testWidgets('配对码保留前导零，批准后核对指纹才显示目录', (tester) async {
     final host=CodeHost();
     final state=await pumpHome(tester,host,width:520);

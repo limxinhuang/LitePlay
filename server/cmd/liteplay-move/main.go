@@ -25,7 +25,11 @@ import (
 	"liteplay/server/internal/movesource"
 )
 
-const engineBuild = "m20-2004"
+const engineBuild = "m20-2005"
+
+// The Flutter desktop build supplies these. The standalone CLI remains usable.
+var desktopMain func()
+var bundledAddress string
 
 func defaultDataDir() string {
 	if runtime.GOOS == "windows" {
@@ -72,6 +76,10 @@ func usage() {
 }
 
 func main() {
+	if desktopMain != nil && len(os.Args) == 1 {
+		desktopMain()
+		return
+	}
 	dataDir := defaultDataDir()
 	dataExplicit := false
 	// -data 必须出现在命令之前（见用法）。
@@ -534,30 +542,10 @@ func runServe(e *movesource.Engine, dataDir string, service bool) error {
 		ownerSID = rec.OwnerSID
 		account = rec.Account
 	}
-	h, err := movehost.NewHost(e, mode, ownerSID, engineBuild)
+	r, err := prepareRunner(e, dataDir, mode, ownerSID, account)
 	if err != nil {
 		return err
 	}
-	h.ServiceIdent = account
-	if exe, err := os.Executable(); err == nil {
-		path := filepath.Join(filepath.Dir(exe), "relay-address.txt")
-		if st, err := os.Lstat(path); err == nil && st.Mode().IsRegular() && st.Size() <= 64 {
-			if raw, err := os.ReadFile(path); err == nil {
-				h.PairAddress = strings.TrimSpace(string(raw))
-			}
-		}
-	}
-	p, err := movehost.ListenPipe(dataDir, ownerSID)
-	if err != nil {
-		h.Close()
-		return err
-	}
-	if err := movehost.WriteHostInfo(dataDir, movehost.PipeName(dataDir), mode, engineBuild, os.Getpid()); err != nil {
-		p.Close()
-		h.Close()
-		return err
-	}
-	r := movehost.NewRunner(h, p)
 	if mode == "service" {
 		// SCM 托管：状态与停止由服务处理器报告。
 		return movehost.RunService(r)
@@ -572,6 +560,35 @@ func runServe(e *movesource.Engine, dataDir string, service bool) error {
 	r.Stop()
 	fmt.Println("宿主已停止。")
 	return nil
+}
+
+func prepareRunner(e *movesource.Engine, dataDir, mode, ownerSID, account string) (*movehost.Runner, error) {
+	h, err := movehost.NewHost(e, mode, ownerSID, engineBuild)
+	if err != nil {
+		return nil, err
+	}
+	h.ServiceIdent = account
+	if bundledAddress != "" {
+		h.PairAddress = bundledAddress
+	} else if exe, err := os.Executable(); err == nil {
+		path := filepath.Join(filepath.Dir(exe), "relay-address.txt")
+		if st, err := os.Lstat(path); err == nil && st.Mode().IsRegular() && st.Size() <= 64 {
+			if raw, err := os.ReadFile(path); err == nil {
+				h.PairAddress = strings.TrimSpace(string(raw))
+			}
+		}
+	}
+	p, err := movehost.ListenPipe(dataDir, ownerSID)
+	if err != nil {
+		h.Close()
+		return nil, err
+	}
+	if err := movehost.WriteHostInfo(dataDir, movehost.PipeName(dataDir), mode, engineBuild, os.Getpid()); err != nil {
+		p.Close()
+		h.Close()
+		return nil, err
+	}
+	return movehost.NewRunner(h, p), nil
 }
 
 func runHostInfo(dataDir string) error {

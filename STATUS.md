@@ -1,5 +1,5 @@
 # 开发交接
-最新进度见文末 2004 记录。新版管理中心与 Windows 配对码流程已打包，用户树莓派尚未实机验证。见[首次连接](docs/MOVE_OPERATIONS.md)和[中转切换](docs/MOVE_MIGRATION.md)。
+最新进度见文末 Windows 单文件版 0.2.0.2005。打开 LitePlayMove.exe 即可，兼容树莓派 2004。见[首次连接](docs/MOVE_OPERATIONS.md)和[中转切换](docs/MOVE_MIGRATION.md)。
 
 M1 至 M4 代码已交付。用户已用上一阶段家庭测试包在 2015 年 MacBook Air（macOS 12.x）和手机上验证样本播放、进度拖动及断点续播。M5 已实现 macOS 客户端工程、Intel Mac 服务端部署示例、外接盘重连和稳定性测试。默认只监听本机。Mac 原生构建、真实挂载、登录启动及整夜运行仍待验收，见 [Mac 指南](docs/MACOS.md)。电视旧版已安装并配对，用户反馈进入媒体库后方向键无响应。Android 0.5.1 已调整电视目录焦点，待电视复测。用户确认手机亮度和进度拖动正常。0.5.2 已将手机右侧纵滑改为直接调节系统媒体音量。用户反馈播放过程中会自动息屏，0.5.3 已启用 Android 播放亮屏，待实机复测。iPad Safari 尚待实测反馈。
 
@@ -745,3 +745,10 @@ Windows amd64，PowerShell 7.7.0，Go 1.26.12，Flutter 3.50.4，Dart 3.14.4，L
 ### 待实机验证
 
 电脑上 curl 仍无法解析 pi-server.local。未升级用户的树莓派，未通过在线中转接入第二个家庭端。下一步在家上传 2004，核实中转在线，实测公司电脑与家庭网络跨网配对、长时间等待及休眠断线恢复，先用临时小样本仅复制。未验证真实源文件删除、持续 12 小时等待、实机换盘和并发播放。
+
+## 2026-12-29 · Windows 单文件版 0.2.0.2005
+
+- 启动入口为用户 tmp 下的 LitePlayMove.exe。内嵌 Flutter 资源和当前中转公网地址，无绑定令牌或用户配置。界面与 Go 传输引擎共用进程，沿用普通用户配置，首次运行在当前用户应用数据目录中准备界面缓存。关闭到托盘，重复启动时恢复原窗口，退出时确认并调用原 Runner.Stop。未设置自启、安装服务或调整用户任务。原分体构建保留为 -Split。管理中心源代码更新了启动提示，已部署的 2004 网页仍可能提到旧脚本，使用新版 EXE 即可。
+- Windows x64，PowerShell，Go 1.26.12，Flutter 和 LLVM-MinGW。执行 `pwsh -File move_ui/build-portable.ps1 -Destination <临时新目录> -RelayAddressFile <外部公网端点文件>`。首轮 C++ 窗口类与 Win32 MoveWindow 同名，重命名后编译通过。构建后检查产品名称、版本和单文件输出。实际交付 24369664 字节，复制前后 SHA256 均为 F8B1B1ACF647F821E8703C304F3BE1BD1F97A8F9F67CB6B8F899BB2300BE8102。
+- `go -C server test -count=1 ./internal/movehost ./cmd/liteplay-move`、`go -C server vet ./cmd/liteplay-move`、生成的桌面模块 `go vet .` 通过。在 move_ui 下执行 `flutter analyze --no-pub`，指定 LITEPLAY_MOVE_BIN 指向临时构建的宿主并运行 `flutter test --no-pub -r expanded`，全部 23 项通过。
+- 临时 Python/Win32 冒烟脚本仅使用隔离的 LOCALAPPDATA 和新进程。第一次测试强制隐藏窗口导致可见性等待超时，修正启动显示参数后验证正常。最终 EXE 检查首屏和品牌图标、宿主 PID 与窗口进程一致、命名管道 hello 与配对状态、关闭后仍可响应、重复启动恢复以及退出确认后返回 0。未使用用户媒体文件或连接真实家庭端。下一步在已升级 2004 的家庭端验证真实配对、托盘后台长传和断网恢复。

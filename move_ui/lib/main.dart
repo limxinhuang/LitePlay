@@ -9,12 +9,13 @@ import 'app_state.dart';
 import 'home_page.dart';
 import 'pipe_client.dart';
 
-void main() {
-  runApp(const MoveApp());
+void main(List<String> args) {
+  runApp(MoveApp(integrated: args.contains('--integrated')));
 }
 
 class MoveApp extends StatefulWidget {
-  const MoveApp({super.key});
+  const MoveApp({super.key,this.integrated=false});
+  final bool integrated;
 
   @override
   State<MoveApp> createState() => _MoveAppState();
@@ -34,6 +35,6 @@ class _MoveAppState extends State<MoveApp> {
         title: 'LitePlay 视频搬移',
         debugShowCheckedModeBanner: false,
         theme: moveTheme(),
-        home: HomePage(state: _state),
+        home: HomePage(state: _state,integrated:widget.integrated),
       );
 }

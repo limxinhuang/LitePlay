@@ -75,7 +75,7 @@ class _ServiceDialogState extends State<ServiceDialog> {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Text('日常使用可继续双击 Start-Move.cmd。需要开机常驻时，把整套程序放入 Program Files，以同一账户的管理员权限运行管理器。'),
+        const Text('日常使用可直接打开单文件版 LitePlayMove.exe。需要开机常驻时，把整套程序放入 Program Files，以同一账户的管理员权限运行管理器。'),
         const SizedBox(height: 8),
         const Text('两种模式使用独立的凭据和任务。安装后需启动服务，改用普通权限直接打开管理器，重新绑定电脑。'),
         const SizedBox(height: 16),

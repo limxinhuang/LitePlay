@@ -26,7 +26,8 @@ ThemeData moveTheme() => ThemeData(
     );
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.state});
+  const HomePage({super.key, required this.state,this.integrated=false});
+  final bool integrated;
   final AppState state;
 
   @override
@@ -61,7 +62,14 @@ class _HomePageState extends State<HomePage> {
         backgroundColor: panel,
         foregroundColor: textInk,
         actions: [
-          IconButton(
+          if(widget.integrated)
+            IconButton(tooltip:'后台运行说明', icon:const Icon(Icons.info_outline),
+              onPressed:()=>showDialog<void>(context:context,builder:(context)=>AlertDialog(
+                title:const Text('后台运行'),
+                content:const Text('关掉窗口后，配对和传输会继续。双击应用或点击任务栏托盘里的 LitePlay 图标即可返回。右键图标可以退出应用。注销或关机后需重新打开。'),
+                actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('知道了'))],
+              )))
+          else IconButton(
             tooltip: 'Windows 后台服务',
             icon: const Icon(Icons.settings_outlined),
             onPressed: () => showDialog<void>(context: context, builder: (_) => const ServiceDialog()),
@@ -82,7 +90,7 @@ class _HomePageState extends State<HomePage> {
                 if (ok == true && mounted) await s.forget();
               },
             ),
-          if (s.connected)
+          if (s.connected && !widget.integrated)
             TextButton.icon(
               key: const Key('disconnect'),
               onPressed: s.disconnect,
@@ -104,7 +112,7 @@ class _HomePageState extends State<HomePage> {
             ),
           Expanded(
             child: !s.connected
-                ? _ConnectPrompt(state: s)
+                ? _ConnectPrompt(state: s,integrated:widget.integrated)
                 : (!s.enrolled
                     ? _BindingPanel(state: s)
                     : LayoutBuilder(builder: (context, c) {
@@ -137,7 +145,8 @@ class _HomePageState extends State<HomePage> {
 }
 
 class _ConnectPrompt extends StatelessWidget {
-  const _ConnectPrompt({required this.state});
+  const _ConnectPrompt({required this.state,required this.integrated});
+  final bool integrated;
   final AppState state;
 
   @override
@@ -149,7 +158,7 @@ class _ConnectPrompt extends StatelessWidget {
         Text(state.connection == 'connecting' ? '正在启动…' : '还没有连接到本机后台',
             style: const TextStyle(fontSize: 16, color: textInk)),
         const SizedBox(height: 8),
-        const Text('请用 Start-Move.cmd 打开，保留最小化窗口。', style: TextStyle(color: muted)),
+        Text(integrated?'连接失败时，请从托盘退出后重新打开应用。':'请先启动配套后台。', style: const TextStyle(color: muted)),
         const SizedBox(height: 16),
         FilledButton(
           key: const Key('connect-button'),

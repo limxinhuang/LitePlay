@@ -155,7 +155,7 @@ class PipeMoveHostClient implements MoveHostClient, PairingClient {
         throw HostException('CONNECT', '管道忙或拒绝访问（系统错误 $error），请确认运行模式和当前账户。');
       }
     }
-    throw HostException('CONNECT', '没有找到正在运行的后台。请打开 Start-Move.cmd 或启动已安装的服务。');
+    throw HostException('CONNECT', '连接传输引擎失败，请退出应用后再打开。');
   }
 
   Future<Map<String, dynamic>> _request(String op, [Map<String, dynamic> fields = const {}]) {
