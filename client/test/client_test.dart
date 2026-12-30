@@ -791,6 +791,48 @@ void main() {
     expect(find.text('媒体库'), findsOneWidget);
   });
 
+  testWidgets('Windows 收到托盘隐藏消息时暂停并保存进度', (t) async {
+    final engine = FakeEngine();
+    final writes = <int>[];
+    final api = LibraryApi(
+      client: MockClient((req) async {
+        if (req.method == 'HEAD') return http.Response('', 200);
+        if (req.method == 'PUT') {
+          writes.add(jsonDecode(req.body)['position_ms']);
+        }
+        return json({
+          'position_ms': 0,
+          'duration_ms': 60000,
+          'revision': 1 + writes.length,
+        });
+      }),
+    );
+    addTearDown(api.close);
+    await t.pumpWidget(
+      MaterialApp(
+        home: WatchPage(
+          api: api,
+          entry: const Entry('demo', 'demo.mkv'),
+          rewind: false,
+          createEngine: () => engine,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    engine.position = 2300;
+    for (var i = 0; i < 2; i++) {
+      await t.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'liteplay/tray',
+        const StandardMethodCodec().encodeMethodCall(const MethodCall('hide')),
+        (_) {},
+      );
+      await t.pump();
+      expect(engine.playing, isFalse);
+    }
+    expect(writes, [2300]);
+    await t.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
   testWidgets('播放器每五秒和暂停保存，方向键快进，后台冲突提示', (t) async {
     final engine = FakeEngine();
     final writes = <int>[];

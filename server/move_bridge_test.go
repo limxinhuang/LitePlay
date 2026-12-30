@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,7 +17,16 @@ import (
 )
 
 func TestMoveReceiverBridge(t *testing.T) {
-	e, m, _, _, tree, a, _ := transferFixture(t)
+	var puts atomic.Int32
+	e, m, _, _, tree, a, _ := transferFixtureWithFilter(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "PUT" && puts.Add(1) == 1 {
+				// 模拟公网请求读超时，代理只读到一部分，再通过助手协议结算。
+				r.Body = io.NopCloser(io.LimitReader(r.Body, 50000))
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
 	pc, rc := net.Pipe()
 	proxy := newMoveProxy(pc, "", func() bool { return false })
 
@@ -59,6 +70,10 @@ func TestMoveReceiverBridge(t *testing.T) {
 	}
 	if movetest.MustHash(t, src) != movetest.MustHash(t, filepath.Join(tree.Target, "测试.mkv")) {
 		t.Fatal("内容不一致")
+	}
+	_, used, reserved, _ := m.sink.QuotaOverview()
+	if puts.Load() != 2 || used != 270000+50000 || reserved != 0 {
+		t.Fatalf("中断后应仅补传一次并按实际流量结算: puts=%d used=%d reserved=%d", puts.Load(), used, reserved)
 	}
 	if w := adminCall(t, a, "POST", "move-settings", `{"enabled":false,"configVersion":0}`, cookie); w.Code != 200 {
 		t.Fatal(w.Code)

@@ -8,6 +8,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,13 +25,21 @@ import (
 
 // transferFixture 起真实 TLS 服务与已完成兑换的引擎。
 func transferFixture(t *testing.T) (*movesource.Engine, *moveService, *httptest.Server, *remoteMeter, movetest.Tree, *access, tls.Certificate) {
+	return transferFixtureWithFilter(t, nil)
+}
+
+func transferFixtureWithFilter(t *testing.T, filter func(http.Handler) http.Handler) (*movesource.Engine, *moveService, *httptest.Server, *remoteMeter, movetest.Tree, *access, tls.Certificate) {
 	t.Helper()
 	a, m, tree := moveFixture(t)
 	meter := &remoteMeter{dir: t.TempDir(), limit: 10 << 30}
 	var ts *httptest.Server
-	ts = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.playbackOnly(ts.Listener.Addr().String(), meter).ServeHTTP(w, r)
-	}))
+	})
+	if filter != nil {
+		handler = filter(handler)
+	}
+	ts = httptest.NewUnstartedServer(handler)
 	leaf, der := engineLeafCert(t)
 	ts.TLS = &tls.Config{Certificates: []tls.Certificate{leaf}}
 	ts.StartTLS()
@@ -61,6 +71,79 @@ func transferFixture(t *testing.T) (*movesource.Engine, *moveService, *httptest.
 		t.Fatal(err)
 	}
 	return eng, m, ts, meter, tree, a, leaf
+}
+
+func TestMoveInterruptedChunk(t *testing.T) {
+	for _, fault := range []string{"short-body", "legacy-400", "permanent-400", "missing-404"} {
+		t.Run(fault, func(t *testing.T) {
+			const chunk = 512 << 10
+			var puts, first, checks atomic.Int32
+			e, m, _, _, tree, _, _ := transferFixtureWithFilter(t, func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == moveproto.Root+"/status" && puts.Load() == 2 {
+						if checks.Add(1) == 1 && fault == "legacy-400" {
+							// 上传中断后，第一次读取断点信息也可能失败。
+							moveFail(w, "", 503, moveproto.Retryable, 0)
+							return
+						}
+					}
+					if r.Method == "PUT" {
+						n := puts.Add(1)
+						if r.Header.Get(moveproto.HeaderOffset) == "0" {
+							first.Add(1)
+						}
+						if n == 2 && fault == "short-body" {
+							r.Body = io.NopCloser(io.LimitReader(r.Body, chunk/2))
+						} else if n == 2 && fault == "missing-404" {
+							moveFail(w, "", 404, moveproto.Invalid, 0)
+							return
+						} else if (n == 2 && fault == "legacy-400") || (n >= 2 && fault == "permanent-400") {
+							moveFail(w, "", 400, moveproto.Invalid, 0)
+							return
+						}
+					}
+					next.ServeHTTP(w, r)
+				})
+			})
+			m.sink.SetPolicy(0, 100, nil)
+			src := filepath.Join(tree.SourceA, "sample.mkv")
+			movetest.WriteFile(t, src, 47, chunk*2)
+			caps, err := e.Capabilities()
+			check(t, err)
+			task, err := e.Prepare([]string{src}, caps.RootDirID)
+			check(t, err)
+			check(t, e.Submit(task))
+			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+			defer cancel()
+			_, err = e.Run(ctx, task, movesource.RunOptions{ChunkBytes: chunk, BackoffBase: time.Millisecond, PollEvery: 10 * time.Millisecond})
+			if first.Load() != 1 {
+				t.Fatal("重复上传已确认的第一块")
+			}
+			if fault == "permanent-400" || fault == "missing-404" {
+				var pe *movesource.Error
+				want := int32(5)
+				if fault == "missing-404" {
+					want = 2
+				}
+				if !errors.As(err, &pe) || pe.Code != moveproto.Invalid || puts.Load() != want {
+					t.Fatalf("未按上限停止: puts=%d err=%v", puts.Load(), err)
+				}
+				return
+			}
+			check(t, err)
+			if checks.Load() == 0 || puts.Load() != 3 || movetest.MustHash(t, src) != movetest.MustHash(t, filepath.Join(tree.Target, "sample.mkv")) {
+				t.Fatal("未从服务端确认的断点恢复或最终文件不一致")
+			}
+			_, used, reserved, _ := m.sink.QuotaOverview()
+			want := int64(2 * chunk)
+			if fault == "short-body" {
+				want += chunk / 2
+			}
+			if used != want || reserved != 0 {
+				t.Fatalf("流量结算不符: used=%d reserved=%d", used, reserved)
+			}
+		})
+	}
 }
 
 // C01/C03/C08 端到端：多来源目录选文件 → 冻结清单 → 分块 → 回读 →

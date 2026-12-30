@@ -27,7 +27,7 @@ func init() { desktopMain = launch }
 
 func wide(s string) *uint16 { return windows.StringToUTF16Ptr(s) }
 func alert(msg string) {
-	windows.MessageBox(0, wide(msg), wide("LitePlay 视频搬移"), windows.MB_ICONERROR)
+	windows.MessageBox(0, wide(msg), wide("LitePlay"), windows.MB_ICONERROR)
 }
 
 func launch() {
@@ -98,7 +98,9 @@ func launch() {
 	runner.Start()
 	defer runner.Stop()
 	assets := wide(filepath.Join(base, "data"))
-	result, _, _ := syscall.SyscallN(entry, uintptr(unsafe.Pointer(assets)))
+	player := &playerDevice{path: filepath.Join(filepath.Dir(dir), "playback.dpapi"), host: runner.Host}
+	defer player.stop()
+	result, _, _ := syscall.SyscallN(entry, uintptr(unsafe.Pointer(assets)), windows.NewCallback(player.call))
 	runtime.KeepAlive(assets)
 	if result != 0 {
 		alert("无法创建应用窗口。")
@@ -153,7 +155,7 @@ func prepareView(root string) (string, error) {
 		} else if !os.IsNotExist(err) {
 			return "", err
 		}
-		temp := fmt.Sprintf("%s.%d.new",name,time.Now().UnixNano())
+		temp := fmt.Sprintf("%s.%d.new", name, time.Now().UnixNano())
 		out, err := d.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
 			return "", err

@@ -26,15 +26,19 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(sorted(lines), sorted(f"{h}  {p}" for p, h in files.items()))
 
     def test_upgrade_and_shared_folder(self):
-        self.send("windows", "LitePlayMove.exe")
-        self.send("player", "LitePlay-Player-x64.zip")
+        self.send("windows", "LitePlay.exe")
+        old = self.root / "Windows/LitePlayMove.exe"
+        legacy = self.root / "Windows/LitePlay-Player-x64.zip"
+        old.write_bytes(b"old")
+        legacy.write_bytes(b"old")
         self.send("android", "LitePlay-0.8.4-android.apk")
         self.source.write_bytes(b"new")
-        self.send("windows", "LitePlayMove.exe")
+        self.send("windows", "LitePlay.exe")
         self.send("android", "LitePlay-0.9.0-android.apk")
         self.assertFalse((self.root / "Android/LitePlay-0.8.4-android.apk").exists())
-        self.assertEqual((self.root / "Windows/LitePlayMove.exe").read_bytes(), b"new")
-        self.assertEqual((self.root / "Windows/LitePlay-Player-x64.zip").read_bytes(), b"initial")
+        self.assertEqual((self.root / "Windows/LitePlay.exe").read_bytes(), b"new")
+        self.assertFalse(legacy.exists())
+        self.assertFalse(old.exists())
         self.verify()
 
     def test_pi_pair_and_unrelated_files(self):
@@ -67,12 +71,12 @@ class PublishTests(unittest.TestCase):
         self.verify()
 
     def test_invalid_package(self):
-        self.send("windows", "LitePlayMove.exe")
+        self.send("windows", "LitePlay.exe")
         self.source.write_bytes(b"")
         with self.assertRaises(ValueError):
-            self.send("windows", "LitePlayMove.exe")
+            self.send("windows", "LitePlay.exe")
         with self.assertRaises(ValueError):
-            self.send("windows", "../LitePlayMove.exe")
+            self.send("windows", "../LitePlay.exe")
         self.verify()
 
 

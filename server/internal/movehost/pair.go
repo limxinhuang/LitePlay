@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -35,6 +36,30 @@ var errPair = errors.New("配对连接未建立")
 // out-of-band matching on the authenticated home panel before importing it.
 // No redirects, automatic enrollment, cookies or persisted trust on discovery.
 func WaitPair(ctx context.Context, address string, ready func(PairInfo)) ([]byte, error) {
+	return waitApproval(ctx, address, ready, moveproto.Root+"/pair")
+}
+
+// WaitPlayer uses a distinct TLS comparison code and never enrolls a transfer device.
+func WaitPlayer(ctx context.Context, address string, ready func(PairInfo)) ([]byte, error) {
+	return waitApproval(ctx, address, ready, moveproto.PlayerPairPath)
+}
+
+type DesktopGrant struct {
+	Player  json.RawMessage `json:"player"`
+	Binding json.RawMessage `json:"binding"`
+}
+
+func WaitDesktop(ctx context.Context, address string, ready func(PairInfo)) (DesktopGrant, error) {
+	var grant DesktopGrant
+	raw, err := waitApproval(ctx, address, ready, moveproto.DesktopPairPath)
+	if err != nil {
+		return grant, err
+	}
+	err = json.Unmarshal(raw, &grant)
+	return grant, err
+}
+
+func waitApproval(ctx context.Context, address string, ready func(PairInfo), path string) ([]byte, error) {
 	host, port, err := net.SplitHostPort(address)
 	n, _ := strconv.Atoi(port)
 	if err != nil || net.ParseIP(host).To4() == nil || !relay.ValidPort(n) || strconv.Itoa(n) != port {
@@ -55,7 +80,16 @@ func WaitPair(ctx context.Context, address string, ready func(PairInfo)) ([]byte
 	defer t.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(ctx, moveproto.PairLifetime)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "POST", "https://"+address+moveproto.Root+"/pair", nil)
+	codeFn := moveproto.PairCode
+	limit := moveproto.MaxBindingBytes
+	switch path {
+	case moveproto.PlayerPairPath:
+		codeFn = moveproto.PlayerCode
+	case moveproto.DesktopPairPath:
+		codeFn = moveproto.DesktopCode
+		limit *= 2
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", "https://"+address+path, nil)
 	if err != nil {
 		return nil, errPair
 	}
@@ -67,7 +101,7 @@ func WaitPair(ctx context.Context, address string, ready func(PairInfo)) ([]byte
 	if resp.StatusCode != 200 {
 		return nil, errPair
 	}
-	code, err := moveproto.PairCode(resp.TLS)
+	code, err := codeFn(resp.TLS)
 	if err != nil {
 		return nil, errPair
 	}
@@ -86,7 +120,7 @@ func WaitPair(ctx context.Context, address string, ready func(PairInfo)) ([]byte
 			if body.Len() == 0 {
 				b = bytes.TrimLeft(b, " ")
 			}
-			if body.Len()+len(b) > moveproto.MaxBindingBytes {
+			if body.Len()+len(b) > limit {
 				return nil, errPair
 			}
 			body.Write(b)
@@ -99,7 +133,35 @@ func WaitPair(ctx context.Context, address string, ready func(PairInfo)) ([]byte
 		}
 	}
 	raw := body.Bytes()
-	b, err := moveproto.ParseBinding(raw, time.Now().UnixMilli())
+	player, binding := raw, raw
+	if path == moveproto.DesktopPairPath {
+		var grant DesktopGrant
+		if json.Unmarshal(raw, &grant) != nil {
+			return nil, errPair
+		}
+		player, binding = grant.Player, grant.Binding
+	}
+	if path == moveproto.PlayerPairPath || path == moveproto.DesktopPairPath {
+		var profile struct {
+			IP, Token string
+			Relay     struct {
+				IP          string
+				Port        int
+				Certificate []byte
+			}
+		}
+		if json.Unmarshal(player, &profile) != nil || profile.Relay.IP != host || profile.Relay.Port != n ||
+			!bytes.Equal(profile.Relay.Certificate, der) || net.ParseIP(profile.IP).To4() == nil {
+			return nil, errPair
+		}
+		if token, e := base64.RawURLEncoding.DecodeString(profile.Token); e != nil || len(token) != 32 {
+			return nil, errPair
+		}
+		if path == moveproto.PlayerPairPath {
+			return raw, nil
+		}
+	}
+	b, err := moveproto.ParseBinding(binding, time.Now().UnixMilli())
 	if err != nil || b.RelayHost != host || b.RelayPort != n || b.Certificate != base64.StdEncoding.EncodeToString(der) {
 		return nil, errPair
 	}
@@ -111,6 +173,64 @@ func (h *Host) clearPair() {
 		h.pair.cancel()
 		h.pair = nil
 	}
+}
+
+// StageDesktop is called in-process only. Serialize with pipe pairing and
+// never replace an existing transfer device, even when a late approval arrives.
+func (h *Host) StageDesktop(g DesktopGrant, save func(enrollment string) error) error {
+	h.bindingMu.Lock()
+	defer h.bindingMu.Unlock()
+	h.mu.Lock()
+	blocked := h.closed || h.pair != nil
+	for _, j := range h.jobs {
+		if j.state == "running" || j.state == "queued" {
+			blocked = true
+		}
+	}
+	h.mu.Unlock()
+	if blocked {
+		return errPair
+	}
+	var b moveproto.Binding
+	if json.Unmarshal(g.Binding, &b) != nil || b.Enrollment == "" {
+		return errPair
+	}
+	if _, err := h.Engine.LoadBinding(); err == nil {
+		return errPair
+	}
+	st, err := h.Engine.AcceptPair(g.Binding)
+	if err == nil && st.Enrolled && st.NeedsReview {
+		err = save(st.Binding.Enrollment)
+		if err == nil {
+			return nil
+		}
+	}
+	if current, e := h.Engine.LoadBinding(); e == nil && current.NeedsReview && current.Binding.Enrollment == b.Enrollment {
+		_ = h.Engine.Forget()
+	}
+	return errPair
+}
+
+// A cancelled review may only discard its own unconfirmed transfer binding.
+func (h *Host) ReviewDesktop(enrollment, fingerprint string, approve bool) error {
+	h.bindingMu.Lock()
+	defer h.bindingMu.Unlock()
+	st, err := h.Engine.LoadBinding()
+	if err != nil || enrollment == "" || st.Binding.Enrollment != enrollment || fingerprint == "" ||
+		st.Binding.Fingerprint != fingerprint || !st.Enrolled {
+		return errPair
+	}
+	if !st.NeedsReview {
+		if approve {
+			return nil
+		}
+		return errPair
+	}
+	if !approve {
+		return h.Engine.Forget()
+	}
+	_, err = h.Engine.ConfirmPair(fingerprint)
+	return err
 }
 func (h *Host) pairRequest(req *Request) *Response {
 	h.mu.Lock()

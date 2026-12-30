@@ -43,6 +43,7 @@ class AppState extends ChangeNotifier {
   final Map<String, BatchProgress> progress = {};
   int _since = 0;
   bool busy = false;
+  bool checkingFiles = false;
 
   bool get connected => connection == 'connected';
   bool get enrolled => binding?.enrolled == true && binding?.needsReview != true;
@@ -116,9 +117,10 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _guard(Future<void> Function() fn) async {
+  Future<void> _guard(Future<void> Function() fn, {bool previewing = false}) async {
     if (_client == null || busy) return;
     busy = true;
+    checkingFiles = previewing;
     error = '';
     notifyListeners();
     try {
@@ -127,6 +129,7 @@ class AppState extends ChangeNotifier {
       error = e.toString();
     } finally {
       busy = false;
+      checkingFiles = false;
       notifyListeners();
     }
   }
@@ -212,10 +215,10 @@ class AppState extends ChangeNotifier {
         final draft = await _client!.preview(paths, target, chosen);
         if (page?.dirId != target || !listEquals(paths, selected) ||
             draft.dirId != target || draft.mode != chosen || mode != chosen) {
-          throw HostException('STALE', '选择已变化，请重新预览');
+          throw HostException('STALE', '选择已变化，请重新检查文件');
         }
         preview = draft;
-      });
+      }, previewing: true);
 
   Future<TaskInfo?> confirmPreview() async {
     TaskInfo? task;
@@ -223,7 +226,7 @@ class AppState extends ChangeNotifier {
       if (preview == null || preview!.dirId != page?.dirId || preview!.mode != mode ||
             (mode == 'move' && (!canMove || !preview!.canMove))) {
           preview = null;
-          throw HostException('BAD_REQUEST', '请重新核对目标和预览清单');
+          throw HostException('BAD_REQUEST', '请核对目标目录并重新检查文件');
         }
       task = await _client!.confirm(preview!);
       preview = null;
@@ -366,17 +369,17 @@ class AppState extends ChangeNotifier {
   }
 }
 
-/// 人类可读字节数（与设计文案一致）。
+/// 与 Windows 文件属性一致，按 1024 进位，单位从字节开始。
 String humanBytes(int n) {
-  const unit = 1024;
-  if (n < unit) return '$n B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
+  if (n < 1024) return '$n B';
   var v = n.toDouble();
   var exp = 0;
-  while (v >= unit && exp < 5) {
-    v /= unit;
+  while (v >= 1024 && exp < units.length - 1) {
+    v /= 1024;
     exp++;
   }
-  return '${v.toStringAsFixed(1)} ${'KMGTPE'[exp]}iB';
+  return '${v.toStringAsFixed(1)} ${units[exp]}';
 }
 
 /// 批次短编号（界面显示前 8 位；完整编号在任务详情）。

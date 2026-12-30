@@ -145,6 +145,8 @@ func (a *access) adminAPI(w http.ResponseWriter, r *http.Request) {
 	switch r.Method + " " + op {
 	case "GET move-status":
 		a.moveAdmin(w, r, op, adminMoveRequest{})
+	case "POST approve-player":
+		a.approvePlayer(w, req.Name, req.Code)
 	case "POST relay-test":
 		reply(w, 200, a.measureRelay(r.Context()))
 	case "GET library":

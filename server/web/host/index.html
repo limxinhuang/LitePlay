@@ -69,7 +69,24 @@
       </div>
     </div>
     <div data-page="library" hidden>{{template "library"}}</div>
-    <div data-page="devices" hidden>{{template "devices"}}</div>
+    <div data-page="devices" hidden>
+      <section class="panel formCard">
+        <h2>添加 Windows 电脑</h2>
+        <p>一次配对即可播放视频和向硬盘传文件。在家和异地都使用电脑上显示的 8 位配对码。</p>
+        <div class="formButtons"><a href="#move" class="primary">去配对电脑</a></div>
+      </section>
+      <details class="panel formCard">
+        <summary>仅添加播放器（旧版或已授权搬移的电脑）</summary>
+        <p>仅当 Windows 显示「播放码」时使用。此处只允许浏览和播放，不授予搬移权限。</p>
+        <label for="watchCode">电脑播放码</label>
+        <input id="watchCode" inputmode="numeric" autocomplete="off" maxlength="9" placeholder="8 位数字">
+        <label for="watchName">设备名称</label>
+        <input id="watchName" maxlength="32" value="Windows 播放器">
+        <div class="formButtons"><button id="approvePlayer" class="primary">允许播放</button></div>
+        <p id="watchHint" role="status"></p>
+      </details>
+      {{template "devices"}}
+    </div>
     <footer><span><svg aria-hidden="true"><use href="#i-shield"/></svg>播放器只读</span><span id="updated"></span></footer>
   </div>
   <div data-page="library" hidden><section class="panel formCard">
@@ -145,14 +162,14 @@
   </div>
   <div id="pairBox" hidden>
     <h3>添加 Windows 电脑</h3>
-    <p>在电脑上打开 <strong>LitePlay 视频搬移</strong>，点击「显示配对码」。</p>
+    <p>打开 Windows 版 LitePlay，点击「显示配对码」。首次配对后即可看片和传文件，重启后无需重新配对。</p>
     <div class="pairFields">
       <div><label for="computerCode">电脑配对码</label><input id="computerCode" type="text" inputmode="numeric" autocomplete="off" placeholder="输入 8 位数字" maxlength="9"></div>
       <div><label for="computerName">电脑名称</label><input id="computerName" value="公司电脑" maxlength="32"></div>
-      <button class="primary" id="approveComputer">允许连接</button>
+      <button class="primary" id="approveComputer">允许播放和传文件</button>
     </div>
-    <p class="pairResult" role="status" id="pairHint"></p>
   </div>
+  <p class="pairResult" role="status" id="pairHint"></p>
 </section>
 <section class="panel formCard" id="computers"><h2>已配对的电脑</h2><p id="savedPrint"></p><div id="moveDevices"></div></section>
 <details id="moveOptions" class="panel formCard fold"><summary>接收设置与用量</summary>
@@ -175,9 +192,10 @@
 <p id="moveFingerprint" aria-live="polite"></p><div id="moveEnrollments"></div>
 </details>
 <details class="panel formCard fold" id="moveRecords"><summary>传输记录与清理</summary>
-<div id="moveBatches"></div><h3>清理暂存</h3>
-<p>只清理未完成的暂存和已过保护期的副本，已完成的视频保留。</p>
+<h3 id="moveStagingUsage">暂存占用</h3>
+<p>取消后自动清理。传输失败或中断后，暂存保留 7 天。手动暂停的任务一直保留。清理暂存不会删除已发布的视频或 Windows 原件。</p>
 <div id="moveStaging"></div>
+<h3>最近传输</h3><div id="moveBatches"></div>
 <div class="formButtons"><button id="moveScan">刷新媒体库统计</button></div>
 <p id="moveScanHint" role="status"></p>
 </details>

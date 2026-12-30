@@ -146,7 +146,8 @@ func (s *Sink) Chunk(deviceID string, h ChunkHeader, body io.Reader) (ChunkResul
 	buf := make([]byte, h.Length)
 	if n, err := io.ReadFull(body, buf); err != nil {
 		s.settleQuota(month, h.Length, int64(n))
-		return res, ErrInvalid
+		// 头部已通过校验，正文截断或读超时并非参数错误。未写入的块可从断点重试。
+		return res, io.ErrUnexpectedEOF
 	}
 	var extra [1]byte
 	if n, _ := body.Read(extra[:]); n > 0 {

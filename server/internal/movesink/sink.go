@@ -79,6 +79,7 @@ type Sink struct {
 	// 后台校验/发布任务。
 	jobCtx    context.Context
 	jobCancel context.CancelFunc
+	sweepWake chan struct{}
 	jobsWG    sync.WaitGroup
 	jobs      map[string]bool // opID -> 运行中
 	// 清理核验任务参数与保护副本恢复保留期。
@@ -120,6 +121,7 @@ func Open(cfg Config) (*Sink, error) {
 		jobs: map[string]bool{}, cleanupParams: map[string]cleanupJobParams{},
 		protectRetention: DefaultProtectRetention}
 	s.jobCtx, s.jobCancel = context.WithCancel(context.Background())
+	s.sweepWake = make(chan struct{}, 1)
 	if err := os.MkdirAll(cfg.DataDir, 0700); err != nil {
 		root.Close()
 		return nil, err
@@ -235,16 +237,7 @@ func (s *Sink) ensureStaging() error {
 	marker := filepath.Join(StagingName, "owner.json")
 	info, err := s.root.Lstat(StagingName)
 	if err == nil {
-		if !info.IsDir() {
-			return ErrStaging
-		}
-		mi, err := s.root.Lstat(marker)
-		if err != nil || !mi.Mode().IsRegular() || mi.Size() > 1024 || s.nlink(marker) != 1 {
-			return ErrStaging
-		}
-		raw, err := s.root.ReadFile(marker)
-		var own struct{ Instance, Volume string }
-		if err != nil || json.Unmarshal(raw, &own) != nil || own.Instance != s.meta("instance") || own.Volume != s.volumeID {
+		if !info.IsDir() || !s.ownsStaging() {
 			return ErrStaging
 		}
 		return nil
@@ -270,6 +263,23 @@ func (s *Sink) ensureStaging() error {
 		return err
 	}
 	return syncDir(filepath.Join(s.rootPath, StagingName))
+}
+
+// 清理时只能核对现有标记，不得生成新标记来认领已有内容。
+func (s *Sink) ownsStaging() bool {
+	dir, err := s.root.Lstat(StagingName)
+	if err != nil || !dir.IsDir() {
+		return false
+	}
+	marker := filepath.Join(StagingName, "owner.json")
+	mi, err := s.root.Lstat(marker)
+	if err != nil || !mi.Mode().IsRegular() || mi.Size() > 1024 || s.nlink(marker) != 1 {
+		return false
+	}
+	raw, err := s.root.ReadFile(marker)
+	var own struct{ Instance, Volume string }
+	return err == nil && json.Unmarshal(raw, &own) == nil && own.Instance != "" &&
+		own.Instance == s.meta("instance") && own.Volume == s.volumeID
 }
 
 func bump(generation string) string {

@@ -3,6 +3,7 @@
 // 不可搬移禁用、清理三计数与清理对话框、宽窄布局、版本不匹配。
 // 真实命名管道往返见 pipe_integration_test.dart（需 LITEPLAY_MOVE_BIN）。
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -23,6 +24,8 @@ class FakeHost implements MoveHostClient {
   bool closed = false;
 
   int previewCalls = 0;
+  Completer<void>? previewGate;
+  List<String> previewWarnings = [];
   int confirmCalls = 0;
   String? lastConfirmMode;
   int retryCalls = 0;
@@ -121,6 +124,7 @@ class FakeHost implements MoveHostClient {
   @override
   Future<PreviewInfo> preview(List<String> paths, String dirId, String mode) async {
     previewCalls++;
+    await previewGate?.future;
     return PreviewInfo.fromJson({
       'previewId': 'pv-$previewCalls',
       'digest': 'digest-$previewCalls',
@@ -134,7 +138,7 @@ class FakeHost implements MoveHostClient {
       'totalBytes': 1024 * paths.length,
       'expires': 1893456000000,
       'canMove': canMove,
-      'warnings': <String>[],
+      'warnings': previewWarnings,
     });
   }
 
@@ -294,6 +298,53 @@ class CodeHost extends FakeHost implements PairingClient {
 }
 
 void main() {
+  test('容量按 Windows 单位显示，文件和剩余空间不多进一档', () {
+    expect(humanBytes(0), '0 B');
+    expect(humanBytes(1023), '1023 B');
+    for (final (i, label) in ['KB', 'MB', 'GB', 'TB', 'PB', 'EB'].indexed) {
+      expect(humanBytes(1 << (10 * (i + 1))), '1.0 $label');
+    }
+    expect(humanBytes((6.3 * (1 << 30)).round()), '6.3 GB');
+    expect(humanBytes((1.7 * (1 << 40)).round()), '1.7 TB');
+  });
+
+  testWidgets('检查大文件时有提示且禁止提交，检查完成不自动上传', (tester) async {
+    final fake = enrolledFake()..previewGate = Completer<void>();
+    final state = await pumpHome(tester, fake);
+    state.addSelected([r'C:\videos\a.mp4']);
+    await state.openDirs();
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('preview-button')));
+    await tester.pump();
+    expect(find.text('检查中…'), findsOneWidget);
+    expect(find.textContaining('尚未上传'), findsOneWidget);
+    expect(tester.widget<FilledButton>(find.byKey(const Key('submit-button'))).onPressed, isNull);
+    fake.previewGate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('共 1.0 KB'), findsOneWidget);
+    expect(find.text('重新检查'), findsOneWidget);
+    expect(fake.confirmCalls, 0);
+    await teardownHome(tester, state);
+  });
+
+  testWidgets('空间不足时显示原因并阻止提交，重新检查通过后可传输', (tester) async {
+    final fake = enrolledFake()..previewWarnings = ['目标剩余空间不足'];
+    final state = await pumpHome(tester, fake);
+    state.addSelected([r'C:\videos\a.mp4']);
+    await state.openDirs();
+    await state.makePreview();
+    await tester.pump();
+    final submit = find.byKey(const Key('submit-button'));
+    expect(find.textContaining('目标剩余空间不足'), findsOneWidget);
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    fake.previewWarnings = [];
+    await state.makePreview();
+    await tester.pump();
+    expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
+    expect(fake.confirmCalls, 0);
+    await teardownHome(tester, state);
+  });
+
   testWidgets('单文件版直接配对，隐藏宿主管理和断开入口', (tester) async {
     final state = await pumpHome(tester, CodeHost(), integrated: true);
     expect(find.byKey(const Key('start-pair')), findsOneWidget);

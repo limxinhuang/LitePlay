@@ -1,6 +1,11 @@
 #include "flutter_window.h"
 
 #include <optional>
+#ifdef LITEPLAY_INTEGRATED
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+#include <vector>
+#endif
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -25,6 +30,22 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+#ifdef LITEPLAY_INTEGRATED
+  using Value = flutter::EncodableValue;
+  flutter::MethodChannel<Value> device(flutter_controller_->engine()->messenger(),
+      "liteplay/desktop", &flutter::StandardMethodCodec::GetInstance());
+  device.SetMethodCallHandler([](const auto& call, auto result) {
+    auto arg = call.arguments() ? std::get_if<std::string>(call.arguments()) : nullptr;
+    std::vector<char> buffer(32768);
+    const auto length = device_callback(call.method_name().c_str(), arg ? arg->c_str() : "",
+                                        buffer.data(), buffer.size());
+    if (!length) {
+      result->Error("device", "Unable to complete device operation");
+      return;
+    }
+    result->Success(Value(std::string(buffer.data(), length - 1)));
+  });
+#endif
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -38,6 +59,16 @@ bool FlutterWindow::OnCreate() {
 
   return true;
 }
+
+#ifdef LITEPLAY_INTEGRATED
+void FlutterWindow::NotifyTray() {
+  if (!flutter_controller_) return;
+  flutter::MethodChannel<flutter::EncodableValue> tray(
+      flutter_controller_->engine()->messenger(), "liteplay/tray",
+      &flutter::StandardMethodCodec::GetInstance());
+  tray.InvokeMethod("hide", nullptr);
+}
+#endif
 
 void FlutterWindow::OnDestroy() {
   if (flutter_controller_) {

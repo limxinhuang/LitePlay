@@ -10,8 +10,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 RELEASES = PROJECT / "releases"
 # Each target owns only these filenames, even when multiple packages share a folder.
 TARGETS = {
-    "windows": ("Windows", r"LitePlayMove\.exe"),
-    "player": ("Windows", r"LitePlay-Player-x64\.zip"),
+    "windows": ("Windows", r"LitePlay(?:Move)?\.exe|LitePlay-Player-x64\.zip"),
     "android": ("Android", r"LitePlay-\d+\.\d+\.\d+(?:-[\w.-]+)?-android\.apk"),
     "pi": ("RaspberryPi", r"install-liteplay\.sh|LitePlay-(\d+)\.lpu"),
     "launcher": ("RaspberryPi", r"liteplay\.sh"),
@@ -49,6 +48,8 @@ def publish(target, files, root=RELEASES):
     folder, pattern = TARGETS[target]
     if not files or not all(re.fullmatch(pattern, name) for name in files):
         raise ValueError("产物名称与目标不符")
+    if target == "windows" and set(files) != {"LitePlay.exe"}:
+        raise ValueError("Windows 只发布合并应用")
     if target == "pi" and (len(files) != 2 or "install-liteplay.sh" not in files):
         raise ValueError("必须同时发布安装器和升级包")
     if root.is_symlink() or root.resolve() != root.absolute():
@@ -112,7 +113,7 @@ def publish(target, files, root=RELEASES):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("target", choices=["windows", "player", "android", "macos"])
+    parser.add_argument("target", choices=["windows", "android", "macos"])
     parser.add_argument("file", type=Path)
     args = parser.parse_args()
     name = args.file.name

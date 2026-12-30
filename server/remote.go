@@ -33,6 +33,7 @@ type remoteConfig struct {
 	Limit   int64
 }
 type remoteInfo struct {
+	lan         string
 	Port        int `json:"Port,omitempty"`
 	IP          string
 	Certificate []byte
@@ -225,6 +226,15 @@ func (a *access) playbackOnly(addr string, m *remoteMeter) http.Handler {
 		// 搬移在白名单之前精确分发：独立鉴权、独立计量，
 		// 不放宽播放白名单，也不进入播放流锁与计数。
 		// 兑换使用一次性证明，不带 Authorization，因此分发先于凭据检查。
+		if path == moveproto.DesktopPairPath && m != nil && a.move != nil {
+			a.desktopPairs.wait(w, r, moveproto.DesktopCode)
+			return
+		}
+		if path == moveproto.PlayerPairPath && m != nil {
+			// Only a credential-free waiting connection. Approval stays on the LAN.
+			a.viewPairs.wait(w, r, moveproto.PlayerCode)
+			return
+		}
 		if path == moveproto.Root+"/pair" {
 			if m == nil || a.move == nil {
 				fail(w, 404)
@@ -365,7 +375,7 @@ func (a *access) runRemote(ctx context.Context, dir, lan string, cfg remoteConfi
 		srv := remoteServer(a.playbackOnly(address, meter))
 		go srv.Serve(tls.NewListener(l, secure))
 		defer srv.Close()
-		a.route.Store(&remoteInfo{IP: cfg.Link.IP, Certificate: id.DER, Port: cfg.Link.RelayPort(), meter: meter})
+		a.route.Store(&remoteInfo{lan: lan, IP: cfg.Link.IP, Certificate: id.DER, Port: cfg.Link.RelayPort(), meter: meter})
 		defer a.route.Store(nil)
 		for index := range 4 {
 			workers.Add(1)

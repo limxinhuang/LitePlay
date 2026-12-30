@@ -34,9 +34,10 @@ class LibraryPage extends StatefulWidget {
     this.onForget,
     this.onSync,
     this.android = false,
+    this.embedded = false,
     this.television = false,
   });
-  final bool android, television;
+  final bool android, television, embedded;
   final LibraryApi api;
   final VoidCallback? onForget;
   final Future<void> Function()? onSync;
@@ -257,7 +258,7 @@ class _LibraryState extends State<LibraryPage> {
       builder: (c) => AlertDialog(
         title: const Text('同步远程播放'),
         content: const Text(
-          '请仅在可信的家庭 Wi-Fi 下同步树莓派证书。同步后优先连接家里，在外自动使用中转，播放会消耗手机流量。',
+          '请仅在可信的家庭 Wi-Fi 下同步树莓派证书。同步后优先连接家里，在外自动使用中转，中转播放会消耗公网流量。',
         ),
         actions: [
           TextButton(
@@ -424,22 +425,26 @@ class _LibraryState extends State<LibraryPage> {
     ),
     child: Row(
       children: [
-        const PlayMark(),
-        const SizedBox(width: 9),
-        const Expanded(
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(
-              'LitePlay',
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -.7,
+        if (widget.embedded)
+          const Expanded(child: Text('媒体库', style: heading))
+        else ...[
+          const PlayMark(),
+          const SizedBox(width: 9),
+          const Expanded(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                'LitePlay',
+                style: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -.7,
+                ),
               ),
             ),
           ),
-        ),
+        ],
         if (MediaQuery.sizeOf(context).width > 540) ...[
           Icon(
             Icons.circle,
@@ -455,7 +460,11 @@ class _LibraryState extends State<LibraryPage> {
             busy
                 ? '正在连接'
                 : error == null
-                ? (widget.api.remote ? '家庭服务在线' : '本机服务在线')
+                ? (widget.api.outside
+                      ? '中转播放'
+                      : widget.api.remote
+                      ? '家庭服务在线'
+                      : '本机服务在线')
                 : '服务或媒体盘不可用',
             style: small,
           ),

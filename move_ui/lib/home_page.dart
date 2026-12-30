@@ -58,7 +58,7 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('LitePlay 视频搬移'),
+        title: Text(widget.integrated ? '视频搬移' : 'LitePlay 视频搬移'),
         backgroundColor: panel,
         foregroundColor: textInk,
         actions: [
@@ -360,7 +360,16 @@ class _ThisPC extends StatelessWidget {
           ),
         ]),
         const SizedBox(height: 4),
-        const Text('添加不会立即发送；提交前需预览并确认。', style: TextStyle(color: muted, fontSize: 12)),
+        Text(
+          state.checkingFiles
+              ? '正在读取文件并计算校验值，大文件需要一些时间。尚未上传。'
+              : state.preview == null
+                  ? '选好目标目录后，先检查文件和硬盘空间。检查时不会上传或删除文件。'
+                  : state.preview!.warnings.isNotEmpty
+                      ? state.preview!.warnings.join(' ')
+                      : '文件检查完成。请核对目标目录和传输方式，再开始传输。',
+          style: TextStyle(color: state.preview?.warnings.isNotEmpty == true ? riskRed : muted, fontSize: 12),
+        ),
         const Divider(),
         Expanded(
           child: state.selected.isEmpty
@@ -515,11 +524,17 @@ class _SubmitBar extends StatelessWidget {
         FilledButton.tonal(
           key: const Key('preview-button'),
           onPressed: state.busy || state.selected.isEmpty || state.page == null ? null : state.makePreview,
-          child: const Text('预览清单'),
+          child: state.checkingFiles
+              ? const Row(mainAxisSize: MainAxisSize.min, children: [
+                  SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                  SizedBox(width: 8),
+                  Text('检查中…'),
+                ])
+              : Text(pv == null ? '检查文件' : '重新检查'),
         ),
         FilledButton(
           key: const Key('submit-button'),
-          onPressed: pv == null || state.busy
+          onPressed: pv == null || state.busy || pv.warnings.isNotEmpty
               ? null
               : () async {
                   if (pv.mode == 'move') {
@@ -538,7 +553,7 @@ class _SubmitBar extends StatelessWidget {
                   }
                 },
           child: Text(pv == null
-              ? '提交'
+              ? (state.mode == 'move' ? '开始搬移' : '开始复制')
               : pv.mode == 'move'
                   ? '搬移 ${pv.files.length} 个视频'
                   : '复制 ${pv.files.length} 个视频'),

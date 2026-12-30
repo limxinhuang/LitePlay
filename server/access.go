@@ -28,24 +28,26 @@ const guesses = 5
 
 // 两个监听器共用管理状态。播放鉴权只挂载到局域网监听器。
 type access struct {
-	route      atomic.Pointer[remoteInfo]
-	consoleURL string
-	host       string
-	s          *server
-	move       *moveService
-	now        func() time.Time
-	started    time.Time
-	mu         sync.Mutex
-	pairCode   challenge
-	paired     bool
-	adminCode  challenge
-	session    [32]byte
-	until      time.Time
-	revoked    map[int64]chan struct{}
-	seen       map[int64]int64
-	traffic    playMeter
-	monitor    hostMonitor
-	smartBusy  sync.Mutex
+	route        atomic.Pointer[remoteInfo]
+	viewPairs    movePairs
+	desktopPairs movePairs
+	consoleURL   string
+	host         string
+	s            *server
+	move         *moveService
+	now          func() time.Time
+	started      time.Time
+	mu           sync.Mutex
+	pairCode     challenge
+	paired       bool
+	adminCode    challenge
+	session      [32]byte
+	until        time.Time
+	revoked      map[int64]chan struct{}
+	seen         map[int64]int64
+	traffic      playMeter
+	monitor      hostMonitor
+	smartBusy    sync.Mutex
 }
 
 func newAccess(s *server) *access {
@@ -145,6 +147,13 @@ func (a *access) exchange(name, code string) (int64, string, int) {
 	if status := a.pairCode.consume(a.now(), code); status != 200 {
 		return 0, "", status
 	}
+	id, token, status := a.issueDevice(name)
+	a.paired = status == 201
+	return id, token, status
+}
+
+// Caller must have consumed a local code or approved a live desktop session.
+func (a *access) issueDevice(name string) (int64, string, int) {
 	var secret [32]byte
 	rand.Read(secret[:])
 	token := base64.RawURLEncoding.EncodeToString(secret[:])
@@ -155,7 +164,6 @@ func (a *access) exchange(name, code string) (int64, string, int) {
 	if err != nil {
 		return 0, "", 500
 	}
-	a.paired = true
 	return id, token, 201
 }
 

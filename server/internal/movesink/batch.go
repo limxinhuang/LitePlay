@@ -30,8 +30,7 @@ var (
 	ErrStaging      = errors.New("暂存区归属不能确认")
 )
 
-// StagingRetention 是半成品续传保留期。过期先标为待确认，
-// 由管理员主动清理已验证归属的未提交暂存。
+// StagingRetention 从上次进度或失败开始计算，用户暂停期间不自动清理。
 const StagingRetention = 7 * 24 * time.Hour
 
 // 暂存与保护路径（相对授权根）。系统生成、不含片名、无媒体扩展名。
@@ -103,9 +102,13 @@ func bumpRevisionTx(tx *sql.Tx, id string, now int64) error {
 }
 
 func (s *Sink) setBatchStateTx(tx *sql.Tx, id, state, errMsg string, now int64) error {
-	_, err := tx.Exec(`UPDATE move_batches SET state=?, error=?, updated=? WHERE id=?`, state, errMsg, now, id)
+	// 后台校验和发布可能在锁外执行很久，不能覆盖期间已确认的取消或暂停。
+	res, err := tx.Exec(`UPDATE move_batches SET state=?, error=?, updated=? WHERE id=? AND cancel_intent=0 AND pause_user=0`, state, errMsg, now, id)
 	if err != nil {
 		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return ErrState
 	}
 	return bumpRevisionTx(tx, id, now)
 }
@@ -473,7 +476,7 @@ func (s *Sink) Seal(deviceID, batchID, fileID string, size int64, sha string) (m
 	if b.DeviceID != deviceID {
 		return st, ErrNotFound
 	}
-	if b.Cancel != 0 || b.State == moveproto.StateCancelled {
+	if b.Cancel != 0 || b.State == moveproto.StateCancelled || b.State == moveproto.StateFailed {
 		return st, ErrState
 	}
 	var fName, fSHA string
@@ -660,7 +663,7 @@ func (s *Sink) Resume(deviceID, batchID string, revision int64) (moveproto.Batch
 	return s.transition(deviceID, batchID, revision, "resume")
 }
 
-// Cancel 取消。禁用源删除（阶段 C 本无删除），保留已发布目标与受控暂存。
+// Cancel 先持久化取消，再回收本批尚未发布的暂存。
 func (s *Sink) Cancel(deviceID, batchID string, revision int64) (moveproto.BatchStatus, error) {
 	return s.transition(deviceID, batchID, revision, "cancel")
 }
@@ -685,7 +688,7 @@ func (s *Sink) transition(deviceID, batchID string, revision int64, action strin
 	if revision != 0 && revision != b.Revision {
 		return st, ErrState
 	}
-	if b.State == moveproto.StateCommitted || b.State == moveproto.StateCancelled {
+	if b.State == moveproto.StateCommitted || b.State == moveproto.StateCancelled || b.Cancel != 0 || (b.State == moveproto.StateFailed && action != "cancel") {
 		return st, ErrState
 	}
 	now := s.now().UnixMilli()
@@ -735,6 +738,18 @@ func (s *Sink) transition(deviceID, batchID string, revision int64, action strin
 	if err := tx.Commit(); err != nil {
 		return st, err
 	}
+	if action == "cancel" {
+		// 不等待正在读入的网络请求。写入或发布结束后由后台再核对。
+		if s.writeMu.TryLock() {
+			err = s.cleanupStagingLocked(batchID, false)
+			s.writeMu.Unlock()
+		} else {
+			err = ErrState
+		}
+		if err != nil {
+			s.requestSweep()
+		}
+	}
 	if action == "resume" {
 		b, _ = s.loadBatch(batchID)
 		if b.State == moveproto.StateVerifying && s.jobRunning(batchID, "verify") == "" {
@@ -754,64 +769,6 @@ func allSealedTx(tx *sql.Tx, batchID string) bool {
 		return false
 	}
 	return n == 0
-}
-
-// CleanupStaging 是管理员维护操作：只清理已验证归属的未提交暂存。
-// 已发布正式文件与保护副本（已发布项）绝不触碰；未识别文件一律保留。
-func (s *Sink) CleanupStaging(batchID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	b, err := s.loadBatch(batchID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	if b.State != moveproto.StateCancelled && b.State != moveproto.StateFailed {
-		return ErrState
-	}
-	rows, err := s.db.Query(`SELECT file_id,staging,protect,state FROM move_files WHERE batch_id=?`, batchID)
-	if err != nil {
-		return err
-	}
-	type rec struct{ fileID, staging, protect, state string }
-	list := []rec{}
-	for rows.Next() {
-		var r rec
-		if err := rows.Scan(&r.fileID, &r.staging, &r.protect, &r.state); err != nil {
-			rows.Close()
-			return err
-		}
-		list = append(list, r)
-	}
-	rows.Close()
-	for _, r := range list {
-		if r.state == moveproto.FilePublished {
-			continue
-		}
-		for _, rel := range []string{r.staging, r.protect} {
-			if rel == "" {
-				continue
-			}
-			li, err := s.root.Lstat(filepath.FromSlash(rel))
-			if err != nil || !li.Mode().IsRegular() {
-				continue // 未识别或非常规：保留
-			}
-			if s.nlink(rel) > 1 {
-				continue
-			}
-			if err := s.root.Remove(filepath.FromSlash(rel)); err != nil && !os.IsNotExist(err) {
-				return err
-			}
-		}
-	}
-	// 仅当目录为空时移除批次目录；残留未识别文件保留。
-	for _, rel := range []string{batchDirRel(batchID), protectDirRel(batchID)} {
-		_ = s.root.Remove(filepath.FromSlash(rel))
-	}
-	_, err = s.db.Exec(`UPDATE move_batches SET reserved=0, updated=? WHERE id=?`, s.now().UnixMilli(), batchID)
-	return err
 }
 
 // recoverBatches 在启动时对账：崩溃预留核销、运行中任务复位、
@@ -876,7 +833,7 @@ func (s *Sink) recoverOne(b batchRow) {
 		fail("目录引用签发失败")
 		return
 	}
-	if _, err := tx.Exec(`UPDATE move_batches SET dir_id=?, epoch=?, updated=? WHERE id=?`, newDir, s.epoch, now, b.ID); err != nil {
+	if _, err := tx.Exec(`UPDATE move_batches SET dir_id=?, epoch=? WHERE id=?`, newDir, s.epoch, b.ID); err != nil {
 		return
 	}
 	if err := tx.Commit(); err != nil {

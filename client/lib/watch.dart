@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:ui' show AppExitResponse;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'api.dart';
 import 'engine.dart';
 import 'design.dart';
@@ -40,10 +41,25 @@ class _WatchState extends State<WatchPage> {
   double? dragging;
   String? error;
   int start = 0;
+  static const tray = MethodChannel('liteplay/tray');
+  bool pauseOnStart = false;
 
   @override
   void initState() {
     super.initState();
+    if (defaultTargetPlatform == TargetPlatform.windows) {
+      // A hidden Win32 window does not reliably generate an app lifecycle event.
+      tray.setMethodCallHandler((call) async {
+        if (call.method != 'hide' || closing) return;
+        final player = engine;
+        if (!ready) {
+          pauseOnStart = true;
+          return;
+        }
+        if (player != null && player.playing) await player.toggle();
+        await flush();
+      });
+    }
     lifecycle = AppLifecycleListener(
       onInactive: flush,
       onHide: flush,
@@ -94,6 +110,10 @@ class _WatchState extends State<WatchPage> {
       );
       if (!mounted || closing) {
         return;
+      }
+      if (pauseOnStart && player.playing) {
+        await player.toggle();
+        if (!mounted || closing) return;
       }
       ready = true;
       error = null;
@@ -176,6 +196,9 @@ class _WatchState extends State<WatchPage> {
     closing = true;
     ticker?.cancel();
     stats?.cancel();
+    if (defaultTargetPlatform == TargetPlatform.windows) {
+      tray.setMethodCallHandler(null);
+    }
     lifecycle.dispose();
     session?.dispose();
     engine?.removeListener(changed);

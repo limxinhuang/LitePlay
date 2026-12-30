@@ -4,35 +4,44 @@
 
 ## 构建和发布
 
-在已配置工具链的 Windows 上，从项目根目录运行 `python build.py`。默认按顺序构建 Windows 视频搬移、Android 手机电视通用 APK、树莓派 64 位常驻版和 Linux x64 公网中转。每端成功后独立替换 `releases/` 中自己的包，清理同类旧版本并更新 `SHA256SUMS`。如果中途失败，已发布的端保留新包。重新构建失败的端即可。该目录不进 Git，命令不会部署或同步到设备。
+在已配置工具链的 Windows 上，从项目根目录运行 `python build.py`。默认按顺序构建 Windows 合并应用、Android 手机电视通用 APK、树莓派 64 位常驻版和 Linux x64 公网中转。每端成功后独立替换 `releases/` 中自己的包，清理同类旧版本并更新 `SHA256SUMS`。如果中途失败，已发布的端保留新包。重新构建失败的端即可。该目录不进 Git，命令不会部署或同步到设备。
 
 | 单独构建 | 输出 |
 | --- | --- |
-| `python build.py windows` | `Windows/LitePlayMove.exe` |
+| `python build.py windows` | `Windows/LitePlay.exe` |
 | `python build.py android` | `Android/LitePlay-版本号-android.apk` |
 | `python build.py pi` | `RaspberryPi/install-liteplay.sh` 和同版 `.lpu` |
 | `python build.py relay` | `Relay/LitePlay-Relay-linux-x64.tar.gz`，不包含私有配置 |
-| `python build.py player` | 可选的 `Windows/LitePlay-Player-x64.zip`，仅连接本机服务 |
 
-需要 Python 3.10+ 和 cryptography、PowerShell 7.3+、Go 1.26.12、Flutter、LLVM-MinGW、Android SDK 等对应工具链。Windows 搬移版默认从 `%LOCALAPPDATA%\LitePlay\relay-address.txt` 读取一行中转 IPv4 和端口，缺失时停止。可用 `pwsh -File move_ui/build-portable.ps1 -RelayAddressFile <地址文件>` 指定。应用包含地址，请勿公开分发。覆盖前请退出从发布目录启动的应用。
+需要 Python 3.10+ 和 cryptography、PowerShell 7.3+、Go 1.26.12、Flutter、LLVM-MinGW、Android SDK 等对应工具链。Windows 合并版默认从 `%LOCALAPPDATA%\LitePlay\relay-address.txt` 读取一行中转 IPv4 和端口，缺失时停止。可用 `pwsh -File move_ui/build-portable.ps1 -RelayAddressFile <地址文件>` 指定。应用包含地址，请勿公开分发。覆盖前请退出从发布目录启动的应用。
 
-树莓派使用项目外已有的签名密钥。默认从本地发布包中最大的构建号递增，最低从 2005 开始。换电脑或清空发布目录后，用 `python build.py pi --number 号码` 显式指定比已部署版本更高的构建号。需要在 Mac 上单独运行 `bash client/build-macos.sh` 构建 macOS 客户端。
+树莓派使用项目外已有的签名密钥。默认从本地发布包中最大的构建号递增，最低从 2006 开始。换电脑或清空发布目录后，用 `python build.py pi --number 号码` 显式指定比已部署版本更高的构建号。需要在 Mac 上单独运行 `bash client/build-macos.sh` 构建 macOS 客户端。
 
-## Windows 上看视频
+## Windows 看片和搬移
 
-在可信家庭局域网打开[树莓派管理中心](https://pi-server.local:8443/)，进入「设备 → 添加设备」，点击「播放器」后在新标签页输入六位配对码。已经配对的浏览器可以直接进入播放器。播放器入口指向树莓派的局域网 HTTP 8080 端口。Windows 桌面播放器目前只连接本机 `127.0.0.1:8080`。网页和 Windows 桌面播放器都未接入公网中转。视频搬移的八位配对码仅用于传文件。
+打开 `releases/Windows/LitePlay.exe` 即可。首次升级前，等旧应用传输完成，在托盘右键退出旧版。顶部的「媒体库」用于播放和续播，「视频搬移」沿用当前 Windows 用户的搬移绑定和任务记录。
+
+首次连接 Windows 0.9.3 和树莓派 2010 或以上版本时，在家和异地都用同一套步骤。
+
+1. 在[管理中心](https://pi-server.local:8443/)确认「远程播放」中转在线，在「视频搬移」检查接收范围并开启接收。
+2. Windows 点「显示配对码」。在管理中心「视频搬移」输入这一个八位码，点「允许播放和传文件」。已有电脑时先点「添加电脑」。
+3. 核对两端的家庭指纹，匹配后在电脑点「确认连接，开始使用」。以后用同一 Windows 用户打开即可，播放优先走局域网。
+
+已有播放和搬移授权会保留。只配过其中一项的旧电脑需单独补齐另一项。需要撤销时，在「设备」撤销播放，在「视频搬移」撤销写入。详见[操作指南](docs/MOVE_OPERATIONS.md)。
+
+只想在家看片时，可选「仅在局域网看片」，在可信家庭网络输入局域网 IPv4 和「设备 → 添加设备」生成的六位码。此方式使用 HTTP 配对，不授予写入权限。也可以连接此电脑上的本机服务 `127.0.0.1:8080`。
 
 ## M20 Windows 视频搬移测试版
 
-Windows x64 直接打开 `LitePlayMove.exe`。关闭窗口后仍在托盘运行，右键托盘图标退出。已有树莓派 2004 的用户只需替换 Windows 应用。
+关闭窗口后传输和配对仍在托盘运行，右键托盘图标退出。树莓派 2004 及以上支持原有搬移。
 
-[操作与回退指南](docs/MOVE_OPERATIONS.md)介绍树莓派 2004 签名升级、使用「视频搬移」输入电脑配对码和 Windows x64 便携版的使用方式。接收默认关闭。首次请在隔离环境用临时副本测试“仅复制”。“搬移”会在整批验证后尝试直接删除 Windows 原件，实机验收尚未完成。
+[操作与回退指南](docs/MOVE_OPERATIONS.md)介绍树莓派签名升级、使用「视频搬移」输入电脑配对码和 Windows x64 便携版的使用方式。接收默认关闭。首次请在隔离环境用临时副本测试“仅复制”。“搬移”会在整批验证后尝试直接删除 Windows 原件，实机验收尚未完成。
 
 测试机中转使用 TCP 18083，家庭端请按[中转切换步骤](docs/MOVE_MIGRATION.md)重新绑定。Windows 引擎保留在源电脑上，云端只需要独立中转进程。
 
 ## M16 远程播放与统一管理中心
 
-同签名常驻版可直接在原管理页上传签名包 `LitePlay-2004.lpu`，搭配 Android 0.8.4 使用远程预缓冲、分段续传和播放统计。HTTPS 8443 的 `/` 和 `/admin/` 统一进入管理中心。电脑使用侧栏，手机使用底部导航。远程播放默认关闭，启用需有权使用的独立中转进程和私密绑定文件，公网端口随绑定下发，家庭加密直连保留 TCP 7099。详见[测速与远程播放](docs/RELAY.md)。
+同签名常驻版可直接在原管理页上传签名包 `LitePlay-2006.lpu`，搭配 Android 0.8.4 使用远程预缓冲、分段续传和播放统计。HTTPS 8443 的 `/` 和 `/admin/` 统一进入管理中心。电脑使用侧栏，手机使用底部导航。远程播放默认关闭，启用需有权使用的独立中转进程和私密绑定文件，公网端口随绑定下发，家庭加密直连保留 TCP 7099。详见[测速与远程播放](docs/RELAY.md)。
 
 ## 树莓派常驻版 M13 起
 
@@ -234,7 +243,7 @@ pwsh -NoProfile -File .\verify.ps1
 pwsh -NoProfile -File .\verify.ps1 -Hevc -SkipBuild
 ```
 
-[播放验收脚本](client/verify.ps1) 需要上述客户端、本机 `%LOCALAPPDATA%\LitePlay\bin\liteplay.exe` 服务端、FFmpeg、ffprobe 和空闲的 8080 端口。它在临时目录生成 30 秒无声 MKV，默认使用 H.264 640×360，`-Hevc` 使用 HEVC 1920×1080。脚本用单独的测试入口运行 Windows 原生播放页，检查内存解码帧、定时保存、跳转暂停、续播、冲突和源文件哈希。不会打开用户媒体目录。`-SkipBuild` 复用刚构建的验收入口。
+[播放验收脚本](client/verify.ps1) 需要旧版开发环境中独立的 Windows 测试运行器、本机 `%LOCALAPPDATA%\LitePlay\bin\liteplay.exe` 服务端、FFmpeg、ffprobe 和空闲的 8080 端口。它在临时目录生成 30 秒无声 MKV，默认使用 H.264 640×360，`-Hevc` 使用 HEVC 1920×1080。脚本用单独的测试入口运行 Windows 原生播放页，检查内存解码帧、定时保存、跳转暂停、续播、冲突和源文件哈希。不会打开用户媒体目录。`-SkipBuild` 复用刚构建的验收入口。
 
 其他 Windows 开发机可按 [Flutter 官方安装说明](https://docs.flutter.dev/install/manual) 配置 SDK，在具备 Visual Studio 和插件符号链接权限时，在 client 目录运行 `flutter pub get`、`flutter build windows --release`。这条标准构建路径尚未在本机验证。
 

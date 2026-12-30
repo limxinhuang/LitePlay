@@ -1,5 +1,5 @@
 # 开发交接
-最新进度见文末。项目根目录执行 `python build.py` 更新 `releases/`。当前树莓派包 2005，Windows 搬移应用兼容树莓派 2004。见[打包说明](README.md#构建和发布)、[首次连接](docs/MOVE_OPERATIONS.md)和[中转切换](docs/MOVE_MIGRATION.md)。
+最新进度见文末。树莓派 2010 与 Windows 0.9.3.2010 支持电脑一次配对后播放和传文件，包含 2009 的暂存回收。见[Windows 使用说明](README.md#Windows-看片和搬移)、[打包说明](README.md#构建和发布)和[中转切换](docs/MOVE_MIGRATION.md)。
 
 M1 至 M4 代码已交付。用户已用上一阶段家庭测试包在 2015 年 MacBook Air（macOS 12.x）和手机上验证样本播放、进度拖动及断点续播。M5 已实现 macOS 客户端工程、Intel Mac 服务端部署示例、外接盘重连和稳定性测试。默认只监听本机。Mac 原生构建、真实挂载、登录启动及整夜运行仍待验收，见 [Mac 指南](docs/MACOS.md)。电视旧版已安装并配对，用户反馈进入媒体库后方向键无响应。Android 0.5.1 已调整电视目录焦点，待电视复测。用户确认手机亮度和进度拖动正常。0.5.2 已将手机右侧纵滑改为直接调节系统媒体音量。用户反馈播放过程中会自动息屏，0.5.3 已启用 Android 播放亮屏，待实机复测。iPad Safari 尚待实测反馈。
 
@@ -764,3 +764,48 @@ Windows amd64，PowerShell 7.7.0，Go 1.26.12，Flutter 3.50.4，Dart 3.14.4，L
 - `pwsh -NoProfile -File client/build-android.ps1` 独立构建及签名检查通过，Gradle 仍有弃用提示。`python build.py player` 生成 Windows 本机播放器 ZIP，验证压缩完整性、主程序、运行库、AOT 与本次构建一致。用 Python hashlib 核验六份产物、tarfile 检查中转包内清单与权限。目录中只管理已知包名。通过 `git check-ignore -v` 确认 releases 和 .workbuddy 已忽略。
 - `python -B deploy/test-publish.py -v` 临时目录 4 项通过，覆盖同名替换、旧版本清理、跨端隔离、无效产物及模拟清单替换失败时回退。`python build.py pi --number 2005` 按预期拒绝重复构建号。旧手动启动脚本用临时模拟 ELF 连续发布两次通过。WSL Ubuntu 下 `bash -n client/build-macos.sh` 通过。普通用户运行离线安装测试时模拟目录的所有者不满足安装器检查，WSL 另报用户 systemd 会话启动失败。改用 WSL root 在临时目录运行 `LITEPLAY_DIST="$PWD/releases/RaspberryPi" python3 -B deploy/linux/test-host.py` 全部 7 项通过，未修改系统服务。
 - 本轮没有网络部署、手机同步或真实媒体播放。macOS 仅验证脚本语法。下一步在可信家庭网络验证网页六位码配对和播放，树莓派跨网搬移仍待实机测试。Windows 原生播放器当前只连接本机 8080，网页和 Windows 播放器尚未适配远程中转。
+
+## 2026-12-29 · Windows 合并应用 0.9.0.2006 和树莓派 2006
+
+- `desktop/` 引用已有播放器和搬移组件。单个窗口切换媒体库、视频搬移，沿用原普通用户传输记录和管道。Windows 播放凭据独立使用当前用户 DPAPI 保存。打包入口 `python build.py windows` 和兼容别名 player 均发布 LitePlay.exe，清理旧搬移 EXE 和播放器 ZIP。开发用 -Split 保留独立调试目录。
+- 可在家用六位码配对，获取远程配置后优先 TLS 直连，离家使用已有中转。2006 家庭端还支持异地 Windows 电脑发起等待，独立播放码只可由已登录的家庭管理页批准，核对家庭指纹后才可读凭据。播放设备可在设备页撤销，未共用搬移授权。中转无需更改。
+- Windows x64、PowerShell 7、Go 1.26.12、Flutter、LLVM-MinGW。设置 `LITEPLAY_BROWSER_TEST=1`、`LITEPLAY_RELAY_DART=1`，运行 `go -C server test -count=1 -p 1 -timeout=350s ./...` 和 `go -C server vet ./...` 通过。TestDesktopPlaybackPair 用临时数据库和本机 TLS 中转，覆盖未登录、错码、重复审批、只读目录访问、管理接口隔离。Dart 回环测试覆盖直连与中转视频 Range。Windows 临时模块 `go test -mod=mod -count=1 -v .` 通过 TestPlaybackReview，覆盖密文、重启待核对、指纹错误、确认和忘记。
+- `python build.py pi --number 2006` 构建并使用原密钥签名，WSL Ubuntu root 在隔离环境运行 `LITEPLAY_DIST="$PWD/releases/RaspberryPi" python3 -B deploy/linux/test-host.py` 通过 7 项，WSL 的 systemd 用户会话启动警告未影响测试。未安装服务或改动任何线上主机，未同步设备。
+- `python -B deploy/test-publish.py -v` 通过 4 项。desktop 中 `dart analyze` 无问题，`flutter test --no-pub -r expanded` 通过 3 项。首次地址断言同时匹配输入和占位文字，改用不同的测试地址后通过。move_ui 指定临时构建的 LITEPLAY_MOVE_BIN 后同命令通过 23 项。
+- client 中 `flutter test --no-pub -r expanded` 通过 29 项。修正新增测试的括号风格后 `flutter analyze --no-pub` 和单独的托盘隐藏测试复验通过。`python build.py windows` 生成 46,218,240 字节的 LitePlay.exe，SHA256 为 cf68e2e5a32ab104f8468ff767d68e8bef5dbb0064a575b08cceff8ecb14ff88。用 `Get-FileHash` 比对最终五个文件与 SHA256SUMS，全部通过。
+- 本机用临时目录、隔离的 LOCALAPPDATA、FFmpeg testsrc2 的 30 秒 H.264 MKV、回环服务和临时 Python/Win32 自动化检查发行版。校正测试点击坐标与请求超时后发现仅依靠窗口生命周期事件无法可靠暂停。增加托盘隐藏原生消息并重新构建。最终实测切换搬移页与媒体库、渲染画面、保存播放进度、托盘隐藏后进度保持 7582 毫秒、管道仍响应、恢复窗口和退出均正常。未停止用户已运行的旧版搬移进程。
+- 下一步在家庭端上传 2006，验证真正跨公司和家庭网络的配对、长时间等待、拖动和并发搬移。只在本机验证了原生解码与本地 TLS 中转，未在用户树莓派或公网环境实测。
+
+## 2026-12-30 · Windows 0.9.1.2007 容量显示和文件检查
+
+- 修正容量单位多进一档的问题，保留 Windows 的 1024 进位习惯。剩余空间、批次、进度和确认窗口共用此格式。原始字节数、文件、任务记录和传输协议不变。
+- 「预览清单」改为「检查文件」。明确提示本地读取和计算校验值时尚未上传。空间不足或只读时显示原因并禁用传输按钮。检查完成仍需手动提交，搬移保留二次确认。
+- Windows x64、PowerShell 7、Go 1.26.12、Flutter。执行 `go -C server test -count=1 ./internal/movehost` 通过。将 `go -C server build -o $env:LITEPLAY_MOVE_BIN ./cmd/liteplay-move` 输出到临时目录，在 move_ui 和 desktop 分别运行 `flutter test --no-pub -r expanded` 通过 26 和 3 项。move_ui 的 `flutter analyze --no-pub` 无问题。首次 desktop 测试写缓存遇到磁盘空间不足（112），可用空间恢复后重跑通过。
+- `pwsh -NoProfile -File move_ui/build-portable.ps1 -DartOnly` 复用已有原生窗口 DLL，重建界面、Go 宿主和单文件发行包。`python -B deploy/test-publish.py` 通过 4 项。核对 Windows 版本资源、用 Get-FileHash 逐项检查 SHA256SUMS 的 5 个文件，通过。Windows SHA256 为 `313dd8f74a9715806f84481429fdbe898ba50c826604bf1f8b3ed00fbc5c837c`。
+- 未操作正在运行的用户客户端、树莓派或真实片源。下一步实机核对既有任务大小和盘上剩余空间，再用临时副本验证大文件检查提示和仅复制。
+
+## 2026-12-30 · Windows 0.9.2.2008 搬移断点恢复
+
+- 通过现有客户端的只读事件、任务状态和本机清理账本排查。旧版连续确认 734 个 512 KiB 块后约 15 秒报参数错误，随后接收端已取消，原件仍在且未执行删除。与接收端 15 秒读超时吻合，无法仅凭事件确定具体网络故障。未重试、取消或清理真实任务。
+- 在临时目录用合成数据和本机 TLS 复现。旧接收端将分块正文截断误报为 HTTP 400 INVALID。Windows 仅在上传块时兼容该响应，回查接收端已落盘位置、复核源文件、按退避间隔重试，同一位置最多重试 3 次。临时状态查询失败也有限重试。持续拒绝时保留任务，404 不重试。取消得到接收端确认后持久化，重复取消或继续已取消任务会同步终态，不再入队。接收端源码将短读单独映射为可重试响应，尚未更新树莓派发行包，现有家庭端可直接用新版 Windows。
+- Windows x64、PowerShell 7、Go 1.26.12。修复前 `go -C server test -count=1 -run '^TestMoveInterruptedChunk$' -v .` 重现截断和旧端报错。修复后 `go -C server test -count=1 -run '^TestMove(ReceiverBridge|InterruptedChunk)$' -v .` 通过，覆盖助手转发、首次断点查询失败、重复拒绝上限、文件哈希和实际流量结算。`go -C server vet ./internal/movehost ./internal/movesource ./internal/movesink .` 通过。
+- 首次打包替换文件遇到 WinError 5。最终用 `pwsh -NoProfile -File move_ui/build-portable.ps1 -DartOnly -Destination $out -RelayAddressFile $relay` 在临时目录构建，再用 `python -B deploy/publish.py windows "$out/LitePlay.exe"` 发布。核对版本、内置中转地址和全部 5 项 SHA256SUMS。Windows EXE 的 SHA256 为 `e14afc4bfc60fa3c5c34265e4bf0a31e0d12b0d195fc47a39dc3aaa47eb93541`。
+- `go -C server test -count=1 -p 2 -timeout=300s ./internal/movehost ./internal/movesource ./internal/movesink .` 四个包通过。补充助手断流与状态查询故障用例后单独复测上述两个测试通过。`git diff --check` 通过。
+- 待实机验证跨公网长时间搬移、短暂断网后自动恢复。只用可丢弃副本验证整批完成后的清理。未替换运行中的旧进程，未部署线上服务。
+
+## 2026-12-30 · 树莓派 2009 搬移暂存回收
+
+- 取消落库后回收本批未发布暂存。挂载校验就绪后，接收助手在启动时和每 10 分钟检查一次，覆盖旧版取消记录。传输中断按最后进度、失败按失败时间保留 7 天，重启不刷新时间。暂停、正在执行的校验和发布、待复核、已发布文件及保护副本不随暂存删除。清理前检查卷、目录、归属标记、清单和链接，无法确认则保留。
+- 管理页「视频搬移 → 传输记录与清理」区分当前暂存和累计接收，按批次显示保留状态。只有失败或已取消的暂存提供手动清理。界面明确首次搬移授权，保留独立的播放和搬移权限，未变更已配对电脑的凭据。
+- Windows x64、PowerShell 7、Go 1.26.12、Node 24 和 Chrome。首次所有权测试把卷离线模拟放在取消前，命令被挂载检查正确拒绝，改成已确认取消后再模拟离线。`go -C server test -count=1 -timeout=200s ./internal/movesink` 通过。临时稀疏文件模拟旧版 367 MiB 记录，验证启动回收、重复执行、7 天边界、断点续写、手动暂停、离线保护和硬链接保护。
+- 复用本机 Playwright 的 NODE_PATH，设置 LITEPLAY_BROWSER_TEST=1 后执行 `go -C server test -count=1 -run '^TestHostBrowser$' -v -timeout=185s .` 通过。回环自签名证书有 TLS 握手提示，模拟旧记录的清理按钮、容量刷新和窄屏测试通过。`go -C server test -count=1 -timeout=270s -run 'Test(Move|HostBoundary|DesktopPlaybackPair)' .` 和 `go -C server vet ./internal/movesink .` 通过。
+- `python -B build.py pi --number 2009` 用原密钥签名并发布到 releases/RaspberryPi。LitePlay-2009.lpu 为 7,212,154 字节，SHA256 为 `1dcdb2ea3e21e660e7d517ae73ebbf576955d5c2847fd1d60f47601bddd671e6`。核验发布目录 5 项 SHA256SUMS 和 `git diff --check` 通过。WSL Ubuntu 隔离环境运行 `LITEPLAY_DIST="$PWD/releases/RaspberryPi" python3 -B deploy/linux/test-host.py` 通过 7 项，WSL 提示 root 的 systemd 用户会话启动失败，未影响验证。
+- 未操作用户树莓派、真实媒体盘或系统服务。下一步在管理中心上传 2009，待挂载和接收助手恢复后，查看原取消批次暂存是否清零，实机验证断网续传和暂停保留。
+
+## 2026-12-30 · Windows 一次配对播放和传文件
+
+- Windows 新电脑默认从同一条中转连接获取一个 8 位码。管理中心「视频搬移」明确批准两项权限后收起输入框。电脑核对一次指纹，再打开媒体库和搬移页。Windows 当前用户加密保存待核对记录及凭据，支持重启恢复。原有电脑保留已有授权和任务。单项授权可单独补齐，旧播放码和手机、电视不自动获得写入权限。完整撤销需在设备和视频搬移分别操作。
+- Windows x64、PowerShell 7、Go 1.26.12、CGO_ENABLED=0、GOPROXY=off。执行 `go -C server test -count=1 -short -run 'Test(UnifiedDesktopPair|MovePairCode|DesktopPlaybackPair)$' -v .`、`go -C server test -p 2 -count=1 -short -timeout=260s ./internal/movehost ./internal/movesource .` 和 `go -C server vet ./internal/movehost .` 均通过。回环 TLS 模拟中转、接收助手和管理员，验证鉴权、旧码隔离、一次消费、错误指纹拒绝、播放令牌、授权目录和 51200 字节临时样本上传校验。
+- 在项目外临时 Go 模块引用本地 server，复制 player_windows*.go 并模拟 bundledAddress，执行 `go test -mod=mod -count=1 -v .` 通过两项 Windows 凭据测试，覆盖 DPAPI、重启恢复、拒绝绑定及已有绑定保护。desktop 下执行 `flutter test --no-pub -r expanded` 通过 6 项，`dart analyze` 无问题。Node 24、Chrome 和本机 Playwright，设置 LITEPLAY_BROWSER_TEST=1 后执行 `go -C server test -count=1 -run '^TestHostBrowser$' -v -timeout=185s .` 通过。浏览器成功审批使用模拟响应，回环自签名证书有握手提示。
+- `pwsh -NoProfile -File move_ui/build-portable.ps1 -DartOnly -Destination <临时目录> -RelayAddressFile <本机地址文件>` 复用未改动的原生视图 DLL，重建 Flutter 和 Go，检查文件版本及中转地址后用 `python -B deploy/publish.py windows <临时目录>/LitePlay.exe` 发布。Windows 0.9.3.2010 为 46233088 字节。执行 `python -B build.py pi --number 2010` 生成同签名安装包和 7210989 字节的 LitePlay-2010.lpu。SHA256SUMS 5 项和 `git diff --check` 通过。
+- WSL Ubuntu 运行 `LITEPLAY_DIST="$PWD/releases/RaspberryPi" python3 -B deploy/linux/test-host.py` 通过 7 项。WSL 提示 root 的 systemd 用户会话启动失败，不影响隔离测试。本轮最终验证无失败项。未升级真实树莓派、替换正在运行的 Windows 客户端或调整中转服务。下一步在管理中心上传 2010，核实原取消批次暂存清零，并用新电脑实测一次配对、退出再开、局域网与异地播放和临时样本仅复制。

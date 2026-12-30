@@ -14,7 +14,7 @@ from deploy.publish import PROJECT, RELEASES, checksum, pi_builds, publish
 SCRIPTS = {
     "windows": "move_ui/build-portable.ps1",
     "android": "client/build-android.ps1",
-    "player": "client/build-portable.ps1",
+    "player": "move_ui/build-portable.ps1",
 }
 DEFAULTS = ("windows", "android", "pi", "relay")
 
@@ -54,7 +54,7 @@ def main():
     targets = DEFAULTS if args.target == "all" else [args.target]
     number = args.number
     if "pi" in targets:
-        last = max([2004, *pi_builds(RELEASES)])
+        last = max([2005, *pi_builds(RELEASES)])
         if number is None:
             number = last + 1
         if not last < number < 10**12:

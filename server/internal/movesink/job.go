@@ -62,6 +62,9 @@ func (s *Sink) finishJob(opID, state, errMsg string) {
 	defer s.mu.Unlock()
 	delete(s.jobs, opID)
 	_, _ = s.db.Exec(`UPDATE move_ops SET state=?, error=?, updated=? WHERE id=?`, state, errMsg, s.now().UnixMilli(), opID)
+	if state != "done" {
+		s.requestSweep()
+	}
 }
 
 func (s *Sink) jobProgress(opID string, progress int64) {

@@ -500,6 +500,11 @@ func TestCancelAndCleanup(t *testing.T) {
 	m := parseManifest(t, raw)
 	sendChunks(t, s, d.ID, batchID, m.Files[0].FileID, datas[0], 512<<10)
 	sendChunks(t, s, d.ID, batchID, m.Files[1].FileID, datas[1][:300], 300)
+	// 自动清理也必须保留未登记文件。
+	unknown := filepath.Join(tree.Target, StagingName, "b", batchID, "unknown-file")
+	if err := os.WriteFile(unknown, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.Cancel(d.ID, batchID, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -511,10 +516,8 @@ func TestCancelAndCleanup(t *testing.T) {
 	if _, err := s.Chunk(d.ID, ChunkHeader{BatchID: batchID, FileID: m.Files[1].FileID, Epoch: s.Epoch(), Offset: 300, Length: 500, SHA256: movetest.Checksum(datas[1][300:])}, bytes.NewReader(datas[1][300:])); err == nil {
 		t.Fatal("取消后仍收块")
 	}
-	// 未识别文件保留。
-	unknown := filepath.Join(tree.Target, StagingName, "b", batchID, "unknown-file")
-	if err := os.WriteFile(unknown, []byte("x"), 0600); err != nil {
-		t.Fatal(err)
+	if _, err := os.Lstat(filepath.Join(tree.Target, StagingName, "b", batchID, m.Files[1].FileID)); !os.IsNotExist(err) {
+		t.Fatal("取消时未立即清理")
 	}
 	if err := s.CleanupStaging(batchID); err != nil {
 		t.Fatal(err)

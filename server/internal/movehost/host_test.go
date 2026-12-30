@@ -254,6 +254,12 @@ func (f *fakeSink) handler(t *testing.T) http.HandlerFunc {
 			id, _ := q["batchId"].(string)
 			f.mu.Lock()
 			b := f.batches[id]
+			if b != nil && b.state == moveproto.StateCancelled {
+				f.mu.Unlock()
+				w.WriteHeader(http.StatusConflict)
+				json.NewEncoder(w).Encode(moveproto.Fail("x", moveproto.Busy, 1000))
+				return
+			}
 			if b != nil {
 				switch path {
 				case "/pause":
@@ -712,6 +718,41 @@ func TestHostCancelJob(t *testing.T) {
 	waitJob(t, h, batchID, "cancelled")
 	if _, err := os.Lstat(p); err != nil {
 		t.Fatal("取消后源文件必须保留")
+	}
+}
+
+func TestFailedJobThenCancel(t *testing.T) {
+	h, _, src := hostFixture(t)
+	p := writeVideo(t, src, "sample.mp4", 1<<16)
+	task, err := h.Engine.Prepare([]string{p}, "dir-root-test0000000000000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Engine.SaveTask(task); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Engine.Submit(task); err != nil {
+		t.Fatal(err)
+	}
+	j := h.newJobLocked(task, "transfer", Caller{SID: testSID}, 0, 0)
+	j.state, j.errMsg = "failed", "请求参数不合法"
+	h.jobs[task.BatchID] = j
+	for _, op := range []string{"cancel", "cancel", "resume"} {
+		resp := call(t, h, testSID, Request{Op: op, BatchID: task.BatchID})
+		if resp.Code != CodeOK || resp.Task == nil || resp.Task.State != "cancelled" || resp.Task.Error != "" {
+			t.Fatalf("%s 未正确同步取消状态: %+v", op, resp)
+		}
+		if len(h.queue) != 0 {
+			t.Fatal("已取消任务不应入队")
+		}
+	}
+	delete(h.jobs, task.BatchID)
+	tasks := call(t, h, testSID, Request{Op: "tasks"}).Tasks
+	if len(tasks) != 1 || tasks[0].State != "cancelled" {
+		t.Fatal("从磁盘读取时丢失取消状态")
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatal("源文件应保留")
 	}
 }
 

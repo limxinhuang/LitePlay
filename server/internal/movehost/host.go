@@ -347,7 +347,7 @@ func (h *Host) opPreview(req *Request, caller Caller) *Response {
 	h.gcPreviewsLocked()
 	if len(h.previews) >= maxPreviews {
 		h.mu.Unlock()
-		return failResp(req.RequestID, CodeBusy, "预览过多，请先确认或放弃已有预览")
+		return failResp(req.RequestID, CodeBusy, "短时间内检查次数过多，请稍后再试")
 	}
 	h.previews[id] = p
 	h.mu.Unlock()
@@ -356,14 +356,14 @@ func (h *Host) opPreview(req *Request, caller Caller) *Response {
 		Confirm: confirm, TotalBytes: 0, Expires: p.expires, CanMove: caps.CanMove,
 	}
 	if !caps.Writable {
-		info.Warnings = append(info.Warnings, "目标当前只读，无法提交")
+		info.Warnings = append(info.Warnings, "目标当前只读，无法传输")
 	}
 	for _, f := range task.Files {
 		info.Files = append(info.Files, PreviewFile{Name: f.Name, Size: f.Size})
 		info.TotalBytes += f.Size
 	}
 	if info.TotalBytes > caps.FreeBytes {
-		info.Warnings = append(info.Warnings, "目标剩余空间不足，提交将被拒绝")
+		info.Warnings = append(info.Warnings, "目标剩余空间不足，请腾出空间后重新检查文件")
 	}
 	return &Response{RequestID: req.RequestID, Code: CodeOK, Preview: info}
 }
@@ -379,22 +379,22 @@ func (h *Host) nowMillis() int64 {
 // 同标识同内容幂等返回同一批次；条目、目标或模式变化必须重新预览确认（D04）。
 func (h *Host) opConfirm(req *Request, caller Caller) *Response {
 	if req.PreviewID == "" || req.Confirm == "" {
-		return failResp(req.RequestID, CodeBadRequest, "缺少预览编号或确认标识")
+		return failResp(req.RequestID, CodeBadRequest, "缺少确认信息，请重新检查文件")
 	}
 	h.mu.Lock()
 	p, ok := h.previews[req.PreviewID]
 	if !ok {
 		h.mu.Unlock()
-		return failResp(req.RequestID, CodeNotFound, "预览不存在或已过期，请重新选择")
+		return failResp(req.RequestID, CodeNotFound, "检查结果已失效，请重新检查文件")
 	}
 	if h.nowMillis() > p.expires {
 		delete(h.previews, req.PreviewID)
 		h.mu.Unlock()
-		return failResp(req.RequestID, CodeNotFound, "预览已过期，请重新选择")
+		return failResp(req.RequestID, CodeNotFound, "检查结果已过期，请重新检查文件")
 	}
 	if req.Confirm != p.confirm || req.Digest != p.task.Digest || req.Mode != p.task.Mode {
 		h.mu.Unlock()
-		return failResp(req.RequestID, CodeConflict, "清单、目标或模式已变化，请重新预览并确认")
+		return failResp(req.RequestID, CodeConflict, "文件、目录或传输方式已变化，请重新检查文件")
 	}
 	if j, ok := h.jobs[p.task.BatchID]; ok {
 		info := h.taskInfoLocked(p.task, j)
@@ -603,7 +603,34 @@ func (h *Host) taskInfoLocked(task *movesource.Task, j *job) TaskInfo {
 		info.State = j.state
 		info.Error = j.errMsg
 	}
+	if task.Cancelled {
+		info.State, info.Error = "cancelled", ""
+	}
 	return info
+}
+
+// 失败后再取消时，旧 worker 已退出，不能依赖它刷新界面。只有接收端
+// 确认取消后，才把终态保存到本地任务，便于重启后继续显示。
+func (h *Host) recordCancelled(req *Request) *Response {
+	task, err := h.Engine.LoadTask(req.BatchID)
+	if err != nil {
+		return engineFail(req.RequestID, err)
+	}
+	if !task.Cancelled {
+		task.Cancelled = true
+		if err := h.Engine.SaveTask(task); err != nil {
+			return engineFail(req.RequestID, err)
+		}
+	}
+	h.mu.Lock()
+	if j := h.jobs[req.BatchID]; j != nil {
+		j.cancel()
+		j.state, j.errMsg = "cancelled", ""
+	}
+	info := h.taskInfoLocked(task, nil)
+	h.mu.Unlock()
+	h.emit(Event{BatchID: req.BatchID, Kind: "state", State: "cancelled"})
+	return &Response{RequestID: req.RequestID, Code: CodeOK, Task: &info}
 }
 
 func (h *Host) opTask(req *Request) *Response {
@@ -634,13 +661,21 @@ func (h *Host) opControl(req *Request, caller Caller) *Response {
 			}
 		}
 		if err := h.Engine.Cancel(req.BatchID, req.Revision); err != nil {
-			return engineFail(req.RequestID, err)
+			// 上一次取消可能已生效但响应丢失，不要把重复取消显示为接收端忙。
+			st, statusErr := h.Engine.BatchStatus(req.BatchID)
+			if statusErr != nil || st.State != moveproto.StateCancelled {
+				return engineFail(req.RequestID, err)
+			}
 		}
+		return h.recordCancelled(req)
 	case "resume":
 		// 继续/重试：远端若暂停先恢复，再重新入队从权威进度续传。
 		st, err := h.Engine.BatchStatus(req.BatchID)
 		if err != nil {
 			return engineFail(req.RequestID, err)
+		}
+		if st.State == moveproto.StateCancelled {
+			return h.recordCancelled(req)
 		}
 		if st.State == moveproto.StatePaused {
 			rev := req.Revision

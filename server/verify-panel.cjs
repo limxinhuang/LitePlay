@@ -116,6 +116,38 @@ async function run(){
     assert.match(await page.textContent('#moveStaging'),/没有需要清理的暂存/);
     // 媒体刷新与停止接收。
     await page.click('#moveRecords>summary');
+    // 模拟旧版残留和不可清理的活动断点，验证容量、操作范围和清理后刷新。
+    const stagingPattern='**/admin/api/move-status';
+    const maintenancePattern='**/admin/api/move-maintenance';
+    let cleaned=false;
+    await page.route(stagingPattern,async route=>{
+      const response=await route.fetch();
+      const info=await response.json();
+      info.batches=['cancelled','paused','transferring','failed'].map((state,i)=>({
+        id:'task-'+i,mode:'copy',state,files:1,published:0,totalBytes:700<<20,
+        durableBytes:(i===0?367:1)<<20,stagingBytes:i===0?(cleaned?0:367<<20):1<<20,
+        stagingExpires:i>1?Date.now()+86400000:0,protectBytes:0,updated:Date.now()
+      }));
+      info.stagingBytes=(cleaned?3:370)<<20;
+      await route.fulfill({response,json:info});
+    });
+    await page.route(maintenancePattern,async route=>{
+      assert.deepEqual(route.request().postDataJSON(),{batch:'task-0',action:'cleanup-staging'});
+      cleaned=true;
+      await route.fulfill({status:204});
+    });
+    await page.click('#refresh');
+    const clearOld='#moveStaging button[data-batch="task-0"]';
+    await page.waitForSelector(clearOld);
+    assert.match(await page.textContent('#moveStagingUsage'),/370\.0 MB/);
+    assert.match(await page.textContent('#moveStaging'),/367\.0 MB/);
+    assert.equal(await page.locator('#moveStaging button').count(),2);
+    assert.equal(await page.locator('#moveStaging button[data-batch="task-3"]').count(),1);
+    await page.click(clearOld);
+    await page.waitForSelector(clearOld,{state:'detached'});
+    assert.match(await page.textContent('#moveStagingUsage'),/3\.0 MB/);
+    await page.unroute(stagingPattern);
+    await page.unroute(maintenancePattern);
     await page.click('#moveScan');
     await page.waitForFunction(()=>document.querySelector('#moveScanHint').textContent.length>0);
     await page.click('#stopMove');
@@ -133,16 +165,20 @@ async function run(){
       await shot('ready-'+width);
     }
     await page.fill('#computerCode','1234 5678');
-    const pairRequest=page.waitForRequest('**/admin/api/move-pair');
+    const pairRequest=page.waitForRequest('**/admin/api/move-desktop');
     await page.click('#approveComputer');
     assert.equal((await pairRequest).postDataJSON().pairCode,'12345678');
     await page.waitForFunction(()=>document.querySelector('#feedback').textContent.includes('没有找到此配对码'));
     await page.fill('#computerCode','1234 5678');
-    await page.route('**/admin/api/move-pair',route=>route.fulfill({json:{fingerprint:'1111-2222-3333-4444'}}));
+    await page.route('**/admin/api/move-desktop',route=>route.fulfill({json:{fingerprint:'1111-2222-3333-4444'}}));
     await page.click('#approveComputer');
     await page.waitForFunction(()=>document.querySelector('#pairHint').textContent.includes('1111-2222-3333-4444'));
     assert.equal(await page.inputValue('#computerCode'),'');
-    await page.unroute('**/admin/api/move-pair');
+    assert.equal(await page.isVisible('#pairBox'),false);
+    assert.equal(await page.isVisible('#pairHint'),true);
+    await page.click('#showPair');
+    assert.equal(await page.isVisible('#computerCode'),true);
+    await page.unroute('**/admin/api/move-desktop');
     await page.goto(url+'/admin');
     assert.equal(page.url(),url+'/');
     await page.waitForSelector('#dashboard');

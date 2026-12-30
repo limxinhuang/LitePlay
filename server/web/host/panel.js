@@ -170,6 +170,7 @@ function login(change=false, initial=false) {
   $('enter').textContent=change ? '保存并进入' : '登录';
   if (!initial) $('auth').reset();
   $('secret').value='';
+  $('watchCode').value=$('watchHint').textContent='';
   $('computerCode').value=$('pairHint').textContent='';
   $('computerName').value='公司电脑';
   moveInfo=null;moveRequest++;relayOnline=false;
@@ -367,19 +368,20 @@ function moveGuide(info){
     const scope=info.settings.scope;
     const where=scope&&scope!=='.'?scope:state.share==='whole'?'整个媒体分区':'Media 文件夹';
     text='允许已配对的电脑写入'+where+'。'+(info.settings.quotaGB?'月额度 '+info.settings.quotaGB+' GB。':'首次快速开启将设置每月 10 GB 额度。')+'可在下方调整接收设置。';
-  }else text=hasPC?'在 Windows 里选好目标文件夹，即可传输视频。':'在电脑上获取配对码，回家后输入即可。';
+  }else text=hasPC?'已配对的电脑可直接传输视频，重启后无需重新配对。':'添加 Windows 电脑，一次配对即可看片和传文件。';
   $('moveNote').textContent=text;
   fix.hidden=!action;
   if(action){fix.textContent=action;fix.href='#'+link;}
   $('quickEnable').hidden=!!action||active;
   $('stopMove').hidden=!active;
-  $('showPair').hidden=!!action||!active||!hasPC||!!$('pairHint').textContent;
+  const approved=!!$('pairHint').textContent;
+  $('showPair').hidden=!!action||!active||(!hasPC&&!approved)||!!$('computerCode').value;
   $('computers').hidden=!info?.devices?.length;
   $('savedPrint').textContent=info?.fingerprint?'家庭指纹  '+info.fingerprint:'';
-  $('pairBox').hidden=!!action||!active||(hasPC&&!$('pairHint').textContent&&!$('computerCode').value);
+  $('pairBox').hidden=!!action||!active||approved||(hasPC&&!$('computerCode').value);
   $('moveOptions').hidden=$('moveRecords').hidden=$('legacyBind').hidden=!info;
 }
-$('showPair').onclick=()=>{$('pairBox').hidden=false;$('showPair').hidden=true;$('computerCode').focus();};
+$('showPair').onclick=()=>{$('pairHint').textContent='';$('pairBox').hidden=false;$('showPair').hidden=true;$('computerCode').focus();};
 $('quickEnable').onclick=busy(async()=>{
   if(!moveInfo||!confirm($('moveNote').textContent+' 确认开启接收？'))return;
   const options={enabled:true,configVersion:moveCfgVersion};
@@ -388,17 +390,32 @@ $('quickEnable').onclick=busy(async()=>{
   await moveStatus();
   return '已开启接收。现在可以添加电脑。';
 });
+$('approvePlayer').onclick=busy(async()=>{
+  const code=$('watchCode').value.replace(/\s/g,'');
+  const name=$('watchName').value.trim();
+  if(!/^\d{8}$/.test(code)||!name||[...name].length>32)throw Error('请输入电脑显示的 8 位播放码和设备名称。');
+  if(!confirm('允许「'+name+'」浏览媒体库、播放和更新进度？请确认播放码来自自己的电脑。'))return;
+  $('watchHint').textContent='';
+  const result=await moveApi('approve-player',{code,name});
+  if(!result?.fingerprint)throw Error('请检查家庭端版本和中转状态。');
+  $('watchCode').value='';
+  $('watchHint').textContent='家庭指纹  '+result.fingerprint+'。请在电脑上核对后确认。';
+  window.mediaConsole.load().catch(()=>{});
+  return '已允许播放，可在设备列表撤销。';
+});
 $('approveComputer').onclick=busy(async()=>{
   const pairCode=$('computerCode').value.replace(/\s/g,'');
   const alias=$('computerName').value.trim();
   if(!/^\d{8}$/.test(pairCode))throw Error('请输入 Windows 显示的 8 位配对码。');
   if(!alias||[...alias].length>32)throw Error('请填写电脑名称。');
-  if(!confirm('允许「'+alias+'」向授权范围内添加视频？请只输入自己电脑上显示的配对码。'))return;
+  if(!confirm('允许「'+alias+'」浏览媒体库、播放视频和向授权目录添加视频？请只输入自己电脑显示的配对码。'))return;
   $('pairHint').textContent='';
-  const result=await moveApi('move-pair',{pairCode,alias,configVersion:moveCfgVersion});
+  const result=await moveApi('move-desktop',{pairCode,alias,configVersion:moveCfgVersion});
   if(!result?.fingerprint)throw Error('未连接到接收助手，请检查文件共享。');
   $('computerCode').value='';
-  $('pairHint').textContent='家庭指纹  '+result.fingerprint+'。下次打开 Windows 时核对，一致后点击「确认连接」。';
+  $('pairHint').textContent='家庭指纹  '+result.fingerprint+'。在 Windows 上核对一次并确认连接，不用再输入配对码。';
+  $('pairBox').hidden=true;
+  $('showPair').hidden=false;
   return '已批准，等待 Windows 确认。';
 });
 async function moveStatus(){
@@ -454,7 +471,7 @@ async function moveStatus(){
       }));
     }
     renderMoveBatches(info.batches||[]);
-    renderMoveStaging(info.batches||[]);
+    renderMoveStaging(info.batches||[],info.stagingBytes);
  }catch{
     if(serial!==moveRequest)return;
     moveInfo=null;moveGuide(null);
@@ -466,7 +483,8 @@ function renderMoveBatches(batches){
   if(!batches.length){moveEmpty(box,'暂无接收批次。');return;}
   box.replaceChildren(...batches.map(b=>{
     const row=moveRow((b.mode==='move'?'搬移 ':'复制 ')+moveShort(b.id)+' · '+moveStateLabel(b.state),
-      (b.deviceAlias||'未知设备')+' · 已发布 '+b.published+'/'+b.files+' 个 · 已持久化 '+gb(b.durableBytes)+' / '+gb(b.totalBytes)+' GB'+
+      (b.deviceAlias||'未知设备')+' · 已发布 '+b.published+'/'+b.files+' 个 · 累计接收 '+gb(b.durableBytes)+' / '+gb(b.totalBytes)+' GB'+
+      (['cancelled','failed'].includes(b.state)&&!b.stagingBytes?' · 无暂存占用':'')+
       (b.mode==='move'?' · Windows 已清理 '+b.cleanup.deleted+' 保留 '+b.cleanup.retained+' 未知 '+b.cleanup.unknown:'')+
       (b.error?' · '+b.error:''));
     moveButton(row,'展开详情',{batch:b.id});
@@ -474,15 +492,23 @@ function renderMoveBatches(batches){
     return row;
   }));
 }
-function renderMoveStaging(batches){
+function stagingSize(bytes){
+  if(bytes>=2**30)return (bytes/2**30).toFixed(2)+' GB';
+  if(bytes>=2**20)return (bytes/2**20).toFixed(1)+' MB';
+  if(bytes>=1024)return (bytes/1024).toFixed(1)+' KB';
+  return bytes+' B';
+}
+function renderMoveStaging(batches,total){
   const box=$('moveStaging');
-  const rows=batches.filter(b=>(!['committed','cancelled'].includes(b.state)&&b.stagingBytes>0)||b.protectBytes>0);
+  $('moveStagingUsage').textContent='暂存占用 '+stagingSize(total??batches.reduce((n,b)=>n+b.stagingBytes,0));
+  const rows=batches.filter(b=>b.stagingBytes>0||b.protectBytes>0);
   if(!rows.length){moveEmpty(box,'没有需要清理的暂存。');return;}
   box.replaceChildren(...rows.map(b=>{
-    const ageH=Math.max(0,Math.round((Date.now()-b.updated)/3600000));
+    const note=b.state==='paused'?'已暂停，保留断点':b.state==='cancelled'?'等待自动清理':
+      b.stagingExpires?'若无新进度，将于 '+moveTime(b.stagingExpires)+' 后清理':'';
     const row=moveRow(moveShort(b.id)+' · '+(b.deviceAlias||'未知设备')+' · '+moveStateLabel(b.state),
-      '暂存 '+gb(b.stagingBytes)+' GB'+(b.protectBytes>0?' · 保护副本 '+gb(b.protectBytes)+' GB':'')+' · 卷 '+moveShort(b.volumeId)+' · 更新于 '+moveTime(b.updated)+'（约 '+ageH+' 小时前）');
-    if(b.stagingBytes>0&&!['committed','cancelled'].includes(b.state))moveButton(row,'清理暂存',{batch:b.id,action:'cleanup-staging'});
+      '暂存 '+stagingSize(b.stagingBytes)+(b.protectBytes>0?' · 保护副本 '+stagingSize(b.protectBytes):'')+(note?' · '+note:''));
+    if(b.stagingBytes>0&&['failed','cancelled'].includes(b.state))moveButton(row,'清理暂存',{batch:b.id,action:'cleanup-staging'});
     if(b.protectBytes>0)moveButton(row,'释放保护副本',{batch:b.id,action:'release-protect'});
     return row;
   }));

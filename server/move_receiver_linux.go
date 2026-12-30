@@ -78,6 +78,7 @@ func runMoveReceiver() error {
 	}
 	defer m.close()
 	m.sink.SetMountProbe(valid)
+	m.sink.StartStagingMaintenance()
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, os.Interrupt)
 	defer signal.Stop(stop)

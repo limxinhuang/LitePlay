@@ -5,6 +5,10 @@
 #include <flutter/flutter_view_controller.h>
 
 #include <memory>
+#ifdef LITEPLAY_INTEGRATED
+using DeviceCallback = size_t(__stdcall*)(const char*, const char*, char*, size_t);
+inline DeviceCallback device_callback = nullptr;
+#endif
 
 #include "win32_window.h"
 
@@ -16,6 +20,9 @@ class FlutterWindow : public Win32Window {
   virtual ~FlutterWindow();
 
  protected:
+#ifdef LITEPLAY_INTEGRATED
+  void NotifyTray();
+#endif
   // Win32Window:
   bool OnCreate() override;
   void OnDestroy() override;

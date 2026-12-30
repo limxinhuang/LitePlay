@@ -260,6 +260,8 @@ func (m *moveService) dirs(w http.ResponseWriter, r *http.Request, device movesi
 // moveMapErr 把助手错误映射为协议状态与错误码。消息只用安全说明。
 func moveMapErr(err error) (int, moveproto.Code, int64) {
 	switch {
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return http.StatusServiceUnavailable, moveproto.Retryable, 1000
 	case errors.Is(err, movesink.ErrInvalid):
 		return 400, moveproto.Invalid, 0
 	case errors.Is(err, movesink.ErrQuota):
@@ -526,8 +528,8 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 		return
 	}
 	m := a.move
-	if op == "move-pair" {
-		a.approveComputer(w, r, req)
+	if op == "move-pair" || op == "move-desktop" {
+		a.approveComputer(w, r, req, op == "move-desktop")
 		return
 	}
 	if m.bridge != nil {
@@ -542,6 +544,11 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 		devices, _ := m.sink.Devices()
 		enrollments, _ := m.sink.Enrollments()
 		batches, _ := m.sink.AdminBatches()
+		stagingBytes, err := m.sink.StagingUsage()
+		if err != nil {
+			fail(w, 500)
+			return
+		}
 		if batches == nil {
 			batches = []movesink.AdminBatch{}
 		}
@@ -557,7 +564,7 @@ func (a *access) moveAdmin(w http.ResponseWriter, r *http.Request, op string, re
 			"instance": m.sink.Instance(), "volumeId": m.sink.VolumeID(),
 			"epoch": m.sink.Epoch(), "scopeId": m.sink.ScopeID(),
 			"writable": m.sink.Writable(), "freeBytes": overview.FreeBytes,
-			"devices": devices, "enrollments": enrollments, "batches": batches,
+			"devices": devices, "enrollments": enrollments, "batches": batches, "stagingBytes": stagingBytes,
 			"relayBound": binding != nil, "fingerprint": fingerprint,
 			"quota": map[string]any{"month": month, "used": used, "reserved": reserved, "limit": limit},
 		})

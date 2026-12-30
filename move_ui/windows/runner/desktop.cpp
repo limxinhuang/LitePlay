@@ -41,11 +41,12 @@ class MoveDesktopWindow final : public FlutterWindow {
         return 0;
       case WM_CLOSE:
         if (tray_) {
+          NotifyTray();
           ShowWindow(hwnd, SW_HIDE);
           if (!notified_) {
             icon_.uFlags = NIF_INFO;
-            wcscpy_s(icon_.szInfoTitle, L"LitePlay 视频搬移");
-            wcscpy_s(icon_.szInfo, L"配对和传输会继续。点击托盘图标重新打开，右键可退出。");
+            wcscpy_s(icon_.szInfoTitle, L"LitePlay");
+            wcscpy_s(icon_.szInfo, L"播放已暂停，配对和传输会继续。点击托盘图标重新打开，右键可退出。");
             icon_.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
             notified_ = Shell_NotifyIconW(NIM_MODIFY, &icon_) != FALSE;
           }
@@ -60,7 +61,7 @@ class MoveDesktopWindow final : public FlutterWindow {
           POINT pt{};
           GetCursorPos(&pt);
           HMENU menu = CreatePopupMenu();
-          AppendMenuW(menu, MF_STRING, kOpen, L"打开 LitePlay 视频搬移");
+          AppendMenuW(menu, MF_STRING, kOpen, L"打开 LitePlay");
           AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
           AppendMenuW(menu, MF_STRING, kExit, L"退出应用");
           SetForegroundWindow(hwnd);
@@ -90,7 +91,7 @@ class MoveDesktopWindow final : public FlutterWindow {
   void Quit(HWND hwnd) {
     Restore(hwnd);
     if (MessageBoxW(hwnd, L"退出后配对码将失效，进行中的传输会停止。下次打开可查看任务。确定退出？",
-                    L"退出 LitePlay 视频搬移", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES) {
+                    L"退出 LitePlay", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES) {
       DestroyWindow(hwnd);
     }
   }
@@ -102,7 +103,7 @@ class MoveDesktopWindow final : public FlutterWindow {
     icon_.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     icon_.uCallbackMessage = kTray;
     icon_.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON));
-    wcscpy_s(icon_.szTip, L"LitePlay 视频搬移 · 单击打开，右键退出");
+    wcscpy_s(icon_.szTip, L"LitePlay · 单击打开，右键退出");
     tray_ = Shell_NotifyIconW(NIM_ADD, &icon_) != FALSE;
   }
   void RemoveTray() {
@@ -116,14 +117,15 @@ class MoveDesktopWindow final : public FlutterWindow {
 };
 }  // namespace
 
-extern "C" __declspec(dllexport) int WINAPI RunMove(const wchar_t* assets) {
+extern "C" __declspec(dllexport) int WINAPI RunMove(const wchar_t* assets, DeviceCallback device) {
+  device_callback = device;
   if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
   int result = 1;
   {
     flutter::DartProject project(assets);
     project.set_dart_entrypoint_arguments({"--integrated"});
     MoveDesktopWindow window(project);
-    if (window.Create(L"LitePlay 视频搬移", {30, 30}, {1100, 695})) {
+    if (window.Create(L"LitePlay", {30, 30}, {1100, 695})) {
       window.SetQuitOnClose(true);
       MSG msg{};
       while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

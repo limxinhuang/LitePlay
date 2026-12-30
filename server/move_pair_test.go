@@ -6,17 +6,28 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"liteplay/server/internal/movehost"
 	"liteplay/server/internal/moveproto"
 	"liteplay/server/internal/movesource"
+	"liteplay/server/internal/movetest"
 	"liteplay/server/internal/relay"
 )
 
 func TestMovePairCode(t *testing.T) {
-	a, m, _ := moveFixture(t)
+	testComputerPair(t, false)
+}
+
+func TestUnifiedDesktopPair(t *testing.T) {
+	testComputerPair(t, true)
+}
+
+func testComputerPair(t *testing.T, desktop bool) {
+	a, m, tree := moveFixture(t)
 	cookie := adminLogin(t, a)
 	creds, link, err := relay.Generate("127.0.0.1")
 	check(t, err)
@@ -44,6 +55,76 @@ func TestMovePairCode(t *testing.T) {
 	check(t, err)
 	defer h.Close()
 	h.PairAddress = link.Address()
+	if desktop {
+		pending := make(chan movehost.PairInfo, 1)
+		granted := make(chan movehost.DesktopGrant, 1)
+		go func() {
+			g, _ := movehost.WaitDesktop(ctx, link.Address(), func(info movehost.PairInfo) { pending <- info })
+			granted <- g
+		}()
+		var i movehost.PairInfo
+		select {
+		case i = <-pending:
+		case <-granted:
+			t.Fatal("desktop connection failed")
+		case <-ctx.Done():
+			t.Fatal("timeout")
+		}
+		payload := fmt.Sprintf(`{"pairCode":"%s","alias":"Windows"}`, i.Code)
+		if len(i.Code) != 8 || adminCall(t, a, "POST", "move-desktop", payload, nil).Code != 401 {
+			t.Fatal("session required")
+		}
+		if adminCall(t, a, "POST", "move-pair", payload, cookie).Code != 410 {
+			t.Fatal("wrong permission domain")
+		}
+		if adminCall(t, a, "POST", "approve-player", fmt.Sprintf(`{"code":"%s","name":"PC"}`, i.Code), cookie).Code != 410 {
+			t.Fatal("read-only approval must not grant upload")
+		}
+		w := adminCall(t, a, "POST", "move-desktop", payload, cookie)
+		var answer map[string]string
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &answer) != nil || len(answer) != 1 || answer["fingerprint"] != i.Fingerprint {
+			t.Fatal("approval", w.Code)
+		}
+		if adminCall(t, a, "POST", "move-desktop", payload, cookie).Code != 410 {
+			t.Fatal("code reused")
+		}
+		g := <-granted
+		var player struct{ Token, IP string }
+		if json.Unmarshal(g.Player, &player) != nil || player.IP != "127.0.0.2" {
+			t.Fatal("missing playback")
+		}
+		var enrollment string
+		check(t, h.StageDesktop(g, func(id string) error { enrollment = id; return nil }))
+		if _, err := eng.Dirs("", ""); err == nil {
+			t.Fatal("unreviewed device")
+		}
+		if h.ReviewDesktop(enrollment, "wrong", true) == nil || h.ReviewDesktop("other", i.Fingerprint, false) == nil {
+			t.Fatal("review mismatch")
+		}
+		check(t, h.ReviewDesktop(enrollment, i.Fingerprint, true))
+		_, err := eng.Dirs("", "")
+		check(t, err)
+		caps, err := eng.Capabilities()
+		check(t, err)
+		src := filepath.Join(tree.SourceA, "demo.mp4")
+		movetest.WriteFile(t, src, 37, 51200)
+		task, err := eng.Prepare([]string{src}, caps.RootDirID)
+		check(t, err)
+		check(t, eng.Submit(task))
+		_, err = eng.Run(ctx, task, movesource.RunOptions{PollEvery: 20 * time.Millisecond})
+		check(t, err)
+		if movetest.MustHash(t, src) != movetest.MustHash(t, filepath.Join(tree.Target, "demo.mp4")) {
+			t.Fatal("upload mismatch")
+		}
+		r := httptest.NewRequest("GET", "/folders", nil)
+		r.Header.Set("Authorization", "Bearer "+player.Token)
+		_, _, err = a.authorize(r)
+		check(t, err)
+		if h.StageDesktop(g, func(string) error { return nil }) == nil || h.ReviewDesktop(enrollment, i.Fingerprint, false) == nil {
+			t.Fatal("overwrote existing binding")
+		}
+		return
+	}
 	x, y := net.Pipe()
 	defer x.Close()
 	check(t, x.SetDeadline(time.Now().Add(50*time.Second)))

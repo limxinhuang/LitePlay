@@ -34,13 +34,14 @@ type SourceFile struct {
 
 // Task 是持久化的任务（不含凭据）。Mode 在冻结时确定：copy 或 move。
 type Task struct {
-	BatchID  string       `json:"batchId"`
-	DirID    string       `json:"dirId"`
-	Mode     string       `json:"mode"`
-	Files    []SourceFile `json:"files"`
-	Manifest []byte       `json:"manifest"`
-	Digest   string       `json:"digest"`
-	Created  int64        `json:"created"`
+	BatchID   string       `json:"batchId"`
+	DirID     string       `json:"dirId"`
+	Mode      string       `json:"mode"`
+	Files     []SourceFile `json:"files"`
+	Manifest  []byte       `json:"manifest"`
+	Digest    string       `json:"digest"`
+	Created   int64        `json:"created"`
+	Cancelled bool         `json:"cancelled,omitempty"` // 仅记录接收端已确认的取消，不参与清单
 }
 
 // RunOptions 控制传输节奏。测试可缩短退避。
@@ -493,14 +494,26 @@ func (e *Engine) Run(ctx context.Context, t *Task, opts RunOptions) (*moveproto.
 // 重验源身份后从权威偏移继续；退避带抖动，不忙循环。
 func (e *Engine) uploadFile(ctx context.Context, t *Task, f *SourceFile, epoch string, chunk, mbps int, opts RunOptions) error {
 	backoff := opts.BackoffBase
+	var lastOffset int64 = -1
+	var invalidRetries, statusRetries int
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		st, err := e.BatchStatus(t.BatchID)
 		if err != nil {
+			var pe *Error
+			if errors.As(err, &pe) && pe.Code == moveproto.Retryable && statusRetries < 3 {
+				statusRetries++
+				if err := sleepCtx(ctx, backoff); err != nil {
+					return err
+				}
+				backoff = nextBackoff(backoff)
+				continue
+			}
 			return err
 		}
+		statusRetries = 0
 		var cur *moveproto.FileStatus
 		for i := range st.Files {
 			if st.Files[i].FileID == f.FileID {
@@ -527,17 +540,33 @@ func (e *Engine) uploadFile(ctx context.Context, t *Task, f *SourceFile, epoch s
 		if err != nil || !li.Mode().IsRegular() || li.Size() != f.Size || li.ModTime().UnixNano() != f.ModTime {
 			return &Error{Code: moveproto.SourceChanged, Message: moveproto.SourceChanged.SafeMessage()}
 		}
-		err = e.uploadFrom(ctx, t, f, epoch, cur.DurableOffset, chunk, mbps, opts)
+		offset, err := e.uploadFrom(ctx, t, f, epoch, cur.DurableOffset, chunk, mbps, opts)
 		if err == nil {
 			return nil
+		}
+		if offset > lastOffset {
+			lastOffset = offset
+			invalidRetries = 0
+			backoff = opts.BackoffBase
 		}
 		var pe *Error
 		if errors.As(err, &pe) {
 			switch pe.Code {
 			case moveproto.Revoked, moveproto.AuthExpired, moveproto.PinChanged, moveproto.Denied,
 				moveproto.VolumeChanged, moveproto.DirChanged, moveproto.SourceChanged, moveproto.ManifestConflict,
-				moveproto.HashMismatch, moveproto.Invalid, moveproto.Quota:
+				moveproto.HashMismatch, moveproto.Quota:
 				return err
+			case moveproto.Invalid:
+				// 旧接收端把短读也编码为 HTTP 400 INVALID。只兼容分块上传，
+				// 每次回到循环顶部重查已落盘位置，不重放控制请求或 404。
+				if pe.Status != http.StatusBadRequest {
+					return err
+				}
+				if invalidRetries >= 3 {
+					return &Error{Code: pe.Code, Status: pe.Status, Message: "接收端连续拒绝数据块，请检查网络后点击继续"}
+				}
+				invalidRetries++
+				fallthrough
 			case moveproto.PlaybackBusy, moveproto.Busy, moveproto.Retryable, moveproto.OffsetConflict:
 				wait := backoff
 				if pe.RetryAfterMs > 0 {
@@ -555,35 +584,35 @@ func (e *Engine) uploadFile(ctx context.Context, t *Task, f *SourceFile, epoch s
 }
 
 // uploadFrom 从指定偏移发送剩余块。只以服务端 durableOffset 推进。
-func (e *Engine) uploadFrom(ctx context.Context, t *Task, f *SourceFile, epoch string, offset int64, chunk, mbps int, opts RunOptions) error {
+func (e *Engine) uploadFrom(ctx context.Context, t *Task, f *SourceFile, epoch string, offset int64, chunk, mbps int, opts RunOptions) (int64, error) {
 	src, err := asSource(e, func() (*os.File, error) { return os.Open(f.Path) })
 	if err != nil {
-		return &Error{Code: moveproto.SourceBusy, Message: moveproto.SourceBusy.SafeMessage()}
+		return offset, &Error{Code: moveproto.SourceBusy, Message: moveproto.SourceBusy.SafeMessage()}
 	}
 	defer src.Close()
 	if _, err := src.Seek(offset, io.SeekStart); err != nil {
-		return err
+		return offset, err
 	}
 	buf := make([]byte, chunk)
 	for offset < f.Size {
 		if err := ctx.Err(); err != nil {
-			return err
+			return offset, err
 		}
 		n := chunk
 		if remaining := f.Size - offset; int64(n) > remaining {
 			n = int(remaining)
 		}
 		if _, err := io.ReadFull(src, buf[:n]); err != nil {
-			return &Error{Code: moveproto.SourceChanged, Message: moveproto.SourceChanged.SafeMessage()}
+			return offset, &Error{Code: moveproto.SourceChanged, Message: moveproto.SourceChanged.SafeMessage()}
 		}
 		sum := sha256.Sum256(buf[:n])
 		start := time.Now()
 		durable, err := e.PutChunk(t.BatchID, f.FileID, epoch, offset, buf[:n], hex.EncodeToString(sum[:]))
 		if err != nil {
-			return err
+			return offset, err
 		}
 		if durable != offset+int64(n) {
-			return &Error{Code: moveproto.OffsetConflict, Message: moveproto.OffsetConflict.SafeMessage()}
+			return offset, &Error{Code: moveproto.OffsetConflict, Message: moveproto.OffsetConflict.SafeMessage()}
 		}
 		offset = durable
 		if opts.Progress != nil {
@@ -594,12 +623,12 @@ func (e *Engine) uploadFrom(ctx context.Context, t *Task, f *SourceFile, epoch s
 			want := time.Duration(float64(n) * 8 / (float64(mbps) * 1e6) * float64(time.Second))
 			if elapsed := time.Since(start); elapsed < want {
 				if err := sleepCtx(ctx, want-elapsed); err != nil {
-					return err
+					return offset, err
 				}
 			}
 		}
 	}
-	return nil
+	return offset, nil
 }
 
 func nextBackoff(b time.Duration) time.Duration {
