@@ -52,7 +52,7 @@
   <div class="pageTitle"><h1 id="pageTitle">服务概览</h1>
     <button id="add" class="primary" hidden><svg aria-hidden="true"><use href="#i-plus"/></svg>添加设备</button>
   </div>
-  <div id="systemTabs" hidden><a href="#remote">远程播放</a><a href="#settings">系统设置</a><a href="#disk">媒体硬盘</a><a href="#samba">文件共享</a></div>
+  <div id="systemTabs" hidden><a href="#remote">远程播放</a><a href="#transcode">视频转码</a><a href="#settings">系统设置</a><a href="#disk">媒体硬盘</a><a href="#samba">文件共享</a></div>
   <p id="notice" role="alert" hidden></p>
   <section id="offline" class="panel formCard" hidden>
     <h2 id="headline"></h2><p id="summary"></p>
@@ -85,11 +85,23 @@
         <div class="formButtons"><button id="approvePlayer" class="primary">允许播放</button></div>
         <p id="watchHint" role="status"></p>
       </details>
+      <section class="panel formCard">
+        <h2>视频删除权限</h2>
+        <p>仅开启受信任的设备。删除后所有设备都看不到原片，7 天内可在「媒体库 → 回收站」恢复。</p>
+        <div id="trashGrants"></div>
+      </section>
       {{template "devices"}}
     </div>
-    <footer><span><svg aria-hidden="true"><use href="#i-shield"/></svg>播放器只读</span><span id="updated"></span></footer>
+    <footer><span><svg aria-hidden="true"><use href="#i-shield"/></svg>按设备授权</span><span id="updated"></span></footer>
   </div>
-  <div data-page="library" hidden><section class="panel formCard">
+  <div data-page="library" hidden>
+<section class="panel formCard" id="recycleCard">
+  <h2>回收站 <em id="recycleCount">0</em></h2>
+  <p>视频保留 7 天，仍占用媒体硬盘空间。到期后自动永久删除，硬盘离线时延至重新挂载后处理。恢复会放回原目录，不覆盖同名文件。</p>
+  <div id="recycleItems"></div>
+  <div class="formButtons"><button id="reloadRecycle">刷新回收站</button></div>
+</section>
+<section class="panel formCard">
 <h2><svg viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3zM3 11h18"/></svg>扫描范围</h2>
 <label for="mode">媒体库来源</label>
 <select id="mode"><option value="full">整个媒体分区</option><option value="selected">自选文件夹</option></select>
@@ -112,10 +124,43 @@
 <div class="formButtons"><button class="primary" id="share">应用共享</button><button id="smbpassword">保存密码</button></div>
 <p><a href="#move">配置 Windows 视频搬移 →</a></p>
 </section></div>
+  <div data-page="transcode" hidden>
+    <section class="panel formCard" id="encodeCard">
+      <h2>远程流畅版 <em id="encBadge" class="off">正在读取</em></h2>
+      <p>在家默认看原画，在外优先播放已生成的副本。保留第一条音轨，其他音轨和字幕请切回原画。</p>
+      <p id="encNotice" role="status"></p>
+      <div class="formButtons"><button id="encInstall" hidden>安装 FFmpeg</button>
+        <button class="primary" id="encToggle" disabled>开启自动转码</button>
+        <button id="encPause" hidden>暂停</button><button id="encScan" hidden>立即扫描</button>
+      </div>
+      <div class="encSummary">
+        <div>完成 / 排队<strong id="encCounts">—</strong></div>
+        <div>副本占用<strong id="encUsage">—</strong></div>
+        <div>媒体盘可用<strong id="encSpace">—</strong></div>
+      </div>
+      <div id="encProgress" hidden><strong id="encName"></strong><progress id="encBar" max="100"></progress><p id="encTime"></p></div>
+    </section>
+    <details class="panel formCard fold"><summary>画质和存储空间</summary>
+      <p>每部影片只生成一份 MP4，最高 30 帧/秒，不放大低分辨率视频。新设置仅用于之后的任务。低码率或 HDR 视频自动跳过。</p>
+      <div class="encFields">
+        <div><label for="encHeight">分辨率上限</label><select id="encHeight"><option value="1080">1080p 高清</option><option value="720">720p 流畅</option><option value="480">480p 省流</option></select></div>
+        <div><label for="encRate">目标总码率（Mbps）</label><input type="number" id="encRate" min="0.8" max="8" step="0.1"></div>
+        <div><label for="encLimit">副本上限（GB）</label><input type="number" id="encLimit" min="1" max="10000"></div>
+        <div><label for="encReserve">最低保留（GB）</label><input type="number" id="encReserve" min="2" max="10000"></div>
+      </div>
+      <p id="encEstimate"></p>
+      <p>副本保存在移动硬盘的隐藏目录。开启后会迁移系统卡上的旧副本，校验通过再释放旧空间。空间不足时等待，删除原片后在下次扫描时回收副本。</p>
+      <div class="formButtons"><button class="primary" id="encSave">保存设置</button><button id="encClear">关闭并清理全部副本</button></div>
+    </details>
+    <section class="panel formCard"><h2>转码队列</h2><p id="encStats"></p>
+      <div id="encJobs"></div><div class="formButtons"><button id="encRetry" hidden>重试失败任务</button></div>
+    </section>
+  </div>
   <div data-page="remote" hidden>
     <section class="panel formCard">
 <h2><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3q-8 9 0 18 8-9 0-18"/></svg>远程播放 <em class="off" id="relayState">未绑定</em></h2>
 <p id="relayNote">只允许已配对的设备观看，管理和共享保留在家庭网络。</p>
+<p><a href="#transcode">远程播放卡顿？生成 1080p 流畅版 →</a></p>
 <div class="relayFields">
 <div><label for="linkFile">中转绑定文件 · 仅首次或换绑时选择</label>
 <input type="file" id="linkFile" accept=".lpr"></div>

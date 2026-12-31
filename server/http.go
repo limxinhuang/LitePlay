@@ -45,6 +45,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, 200, map[string]any{"status": "ok", "media_available": available})
 	case (strings.HasPrefix(path, "/hls/") || strings.HasPrefix(path, "/sub/")) && (r.Method == "GET" || r.Method == "HEAD"):
+		if s.versions != nil && r.Method == "GET" {
+			s.streams.Add(1)
+			defer func() { s.lastPlay.Store(time.Now().Unix()); s.streams.Add(-1) }()
+		}
 		s.compatible(w, r)
 	case strings.HasPrefix(path, "/play/") && r.Method == "GET":
 		s.plan(w, r, strings.TrimPrefix(path, "/play/"))
@@ -178,8 +182,19 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	defer f.Close()
+	copyFile, ok := s.versions.variant(v, w, r)
+	if !ok {
+		return
+	}
 	s.streams.Add(1)
 	defer func() { s.lastPlay.Store(time.Now().Unix()); s.streams.Add(-1) }()
+	if copyFile != nil {
+		defer copyFile.Close()
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("ETag", `"`+r.URL.Query().Get("variant")+`"`)
+		http.ServeContent(&streamWriter{ResponseWriter: w}, r, "video.mp4", time.Time{}, copyFile)
+		return
+	}
 	w.Header().Set("Content-Type", mediaType(v.Name))
 	// The library issues a fresh ID when file identity, mtime or size changes.
 	w.Header().Set("ETag", `"`+v.ID+`"`)
@@ -187,6 +202,9 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request, id string) {
 }
 
 func (s *server) progress(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method == "PUT" && s.versions != nil {
+		s.lastPlay.Store(time.Now().Unix())
+	}
 	var u *update
 	if r.Method == "PUT" {
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))

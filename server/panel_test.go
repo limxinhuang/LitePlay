@@ -90,7 +90,12 @@ func TestHostBrowser(t *testing.T) {
 	}
 	p := testPanel(t)
 	s, _, _ := fixture(t)
+	versions, setupError := newRenditions(s, t.TempDir())
+	check(t, setupError)
+	s.versions = versions
+	attachTestDisk(t, s)
 	a := newAccess(s)
+	a.issueDevice("测试手机")
 	// E3：接入搬移接收助手（隔离临时目录，默认关闭）与中转绑定材料。
 	tree := movetest.NewTree(t)
 	m, err := newMoveService(tree.Target, tree.Data, "volume-test00000000000000000001", "测试媒体盘", "")

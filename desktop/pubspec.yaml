@@ -1,7 +1,7 @@
 name: liteplay_desktop
 description: LitePlay Windows 客户端
 publish_to: none
-version: 0.9.3+2010
+version: 0.10.1+2012
 environment:
   sdk: '>=3.8.0 <4.0.0'
 dependencies:

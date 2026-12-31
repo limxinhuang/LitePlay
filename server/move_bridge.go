@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"liteplay/server/internal/moveproto"
+	"liteplay/server/internal/movesink"
 )
 
 // 仅在监督进程传入的专用 socketpair 上使用。两端都不监听地址。
@@ -31,6 +32,7 @@ type moveBridge struct {
 	localBusy func() bool
 }
 type moveFrame struct {
+	Vault         *movesink.VaultRequest `json:",omitempty"`
 	RelayIdentity string
 	Admin         string
 	Settings      adminMoveRequest
@@ -40,6 +42,42 @@ type moveFrame struct {
 	Length        int64
 	Playing       bool
 }
+type vaultAnswer struct {
+	Free              int64
+	OK, Missing, File bool
+}
+type vaultCall func(movesink.VaultRequest) (*os.File, int64, error)
+
+func (m *moveService) vault(req movesink.VaultRequest) (*os.File, int64, error) {
+	b := m.bridge
+	if b == nil {
+		return nil, 0, errMoveFrame
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	c := b.conn
+	c.SetDeadline(time.Now().Add(15 * time.Second))
+	var a vaultAnswer
+	if sendMeta(c, moveFrame{Vault: &req, Playing: m.playing()}) != nil || readMeta(c, &a) != nil {
+		b.close()
+		return nil, 0, errMoveFrame
+	}
+	if !a.OK {
+		if a.Missing {
+			return nil, 0, os.ErrNotExist
+		}
+		return nil, 0, os.ErrPermission
+	}
+	if a.File {
+		f, e := readVaultFile(c)
+		if e != nil {
+			b.close()
+		}
+		return f, a.Free, e
+	}
+	return nil, a.Free, nil
+}
+
 type moveAnswer struct {
 	Status   int
 	Download bool
@@ -310,6 +348,12 @@ func serveMoveBridge(c net.Conn, m *moveService, valid func() bool) error {
 			return errMoveFrame
 		}
 		playing.Store(q.Playing)
+		if q.Vault != nil {
+			if q.Length != 0 || serveVault(c, m, *q.Vault) != nil {
+				return errMoveFrame
+			}
+			continue
+		}
 		w := &moveReply{headers: make(http.Header), status: 200}
 		switch {
 		case q.RelayIdentity != "":

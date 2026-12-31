@@ -258,6 +258,7 @@ func (a *access) playbackOnly(addr string, m *remoteMeter) http.Handler {
 		stream := strings.HasPrefix(path, "/stream/")
 		progress := strings.HasPrefix(path, "/progress/")
 		ok := r.Method == "GET" && (path == "/folders" || path == "/continue" || progress || stream) || stream && r.Method == "HEAD" || progress && r.Method == "PUT"
+		ok = ok || (r.Method == "PUT" && strings.HasPrefix(path, "/trash/") && variantID.MatchString(strings.TrimPrefix(path, "/trash/")))
 		if !ok || strings.Contains(path, "..") || strings.Contains(r.Header.Get("Range"), ",") {
 			fail(w, 403)
 			return

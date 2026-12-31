@@ -1,5 +1,6 @@
 """Small root supervisor. Only the unprivileged Go children accept network connections."""
 import fcntl
+import grp
 import ipaddress
 import json
 import os
@@ -108,6 +109,7 @@ class Host:
         self.ip = str(self.addr.ip)
         self.worker = None
         self.receiver = None
+        self.ffmpeg_install = None
         self.notice = ""
         self.restart = False
 
@@ -121,8 +123,16 @@ class Host:
             env["LITEPLAY_RELAY_DIR"] = str(boot.STATE/"ui")
         if move:
             env["LITEPLAY_MOVE_FD"] = str(move.fileno())
+        groups = []
+        if not channel and Path("/dev/video11").exists():
+            try:
+                video = grp.getgrnam("video").gr_gid
+                if video in os.getgrouplist(owner.pw_name, owner.pw_gid):
+                    groups.append(video)
+            except KeyError:
+                pass
         return subprocess.Popen(["/usr/bin/setpriv","--no-new-privs",boot.release(self.build)/"liteplay",*args],
-            user=owner.pw_uid,group=owner.pw_gid,extra_groups=[],env=env,
+            user=owner.pw_uid,group=owner.pw_gid,extra_groups=groups,env=env,
             cwd=boot.STATE/"ui" if channel else owner.pw_dir,
             pass_fds=tuple(fd.fileno() for fd in (channel,move) if fd), stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -335,6 +345,24 @@ class Host:
         uuid = self.cfg["uuid"]
         if op=="status":
             return self.status()
+        if op in ("ffmpeg-install","ffmpeg-status"):
+            task = self.ffmpeg_install
+            if task and task.poll() is None:
+                return {"state":"installing"}
+            if all(os.access("/usr/bin/"+name,os.X_OK) for name in ("ffmpeg","ffprobe")):
+                return {"state":"ready"}
+            if op=="ffmpeg-status":
+                return {"state":"failed" if task else "missing"}
+            require(mode=="confirm","请先确认安装 FFmpeg。")
+            # Fixed package and arguments, only on an explicit local admin request.
+            self.ffmpeg_install=subprocess.Popen(
+                ["/usr/bin/apt-get","-y","--no-install-recommends","--no-remove","install","ffmpeg"],
+                env={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","DEBIAN_FRONTEND":"noninteractive"},
+                cwd="/",umask=0o022,stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            return {"state":"installing"}
+        if self.ffmpeg_install and self.ffmpeg_install.poll() is None and op in ("update","rollback"):
+            raise Refused("正在安装 FFmpeg，请完成后再升级。")
         if op in ("update","rollback"):
             if op=="rollback":
                 require(self.cfg["share"]=="off","回退前请先关闭文件共享，并确认旧版无法访问暂存内容。")

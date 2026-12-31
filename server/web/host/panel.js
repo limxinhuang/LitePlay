@@ -3,11 +3,11 @@
 const $ = id => document.getElementById(id);
 let state, pending = false, changing = false;
 let bound=false,relayTimer, connected=false, connecting=false, enabled=false, capacity=0, mediaEpoch=0;
-const pages={overview:'首页',move:'视频搬移',library:'媒体库',devices:'设备管理',remote:'远程播放',disk:'媒体硬盘',samba:'文件共享',settings:'系统设置'};
+const pages={overview:'首页',move:'视频搬移',library:'媒体库',devices:'设备管理',remote:'远程播放',transcode:'视频转码',disk:'媒体硬盘',samba:'文件共享',settings:'系统设置'};
 function navigate(){
   const hash=location.hash.slice(1);
   const page=Object.hasOwn(pages,hash)?hash:'overview';
-  const system=['settings','disk','samba','remote'].includes(page);
+  const system=['settings','disk','samba','remote','transcode'].includes(page);
   for(const link of document.querySelectorAll('nav a, #systemTabs a')){
     const active=link.id==='settingsNav'?system:link.hash==='#'+page;
     if(active)link.setAttribute('aria-current','page');
@@ -21,6 +21,9 @@ function navigate(){
   $('offline').hidden=connected||connecting||!['overview','library','devices'].includes(page);
   $('add').hidden=!connected||!['overview','devices'].includes(page);
   $('probe').disabled=!connected||!enabled;
+  if((page==='devices'||page==='library') && connected) refreshRecycle();
+  if(page==='transcode' && connected) pollEncode();
+  else if(page==='transcode') $('encNotice').textContent='请先挂载硬盘并启动播放服务。';
 }
 window.addEventListener('hashchange',()=>{
   navigate();
@@ -602,6 +605,153 @@ $('moveStaging').addEventListener('click',e=>{
     await moveStatus();
     return action==='cleanup-staging'?'暂存已清理。':'已释放 '+((r&&r.released)||0)+' 份保护副本。';
   })();
+});
+let recycleVersion=0;
+async function refreshRecycle(trash){
+  const version=++recycleVersion;
+  const empty=(text)=>{moveEmpty($('trashGrants'),text);moveEmpty($('recycleItems'),text);};
+  try{
+    const res=await fetch('/admin/api/recycle',{method:trash?'POST':'GET',cache:'no-store',
+      headers:{'X-LitePlay':'1','Content-Type':'application/json'},body:trash?JSON.stringify({trash}):undefined});
+    if(!res.ok)throw Error(res.status===409?'无法恢复。请确认原目录仍存在、可写且没有同名文件。':'请检查服务和文件共享状态。');
+    const data=await res.json();
+    if(version!==recycleVersion||$('home').hidden)return;
+    const tip='请在文件共享页开启可写共享，或重新应用原共享范围。';
+    $('trashGrants').replaceChildren(...data.devices.map(d=>{
+      const granted=!!data.grants[d.id];
+      const row=moveRow(d.name+' · #'+d.id,granted?'允许移入回收站':'不能删除视频');
+      const b=moveButton(row,granted?'关闭删除权限':'允许删除',{});
+      b.disabled=!granted&&!data.available;
+      b.onclick=busy(async()=>{
+        if(!granted&&!confirm('允许「'+d.name+'」在局域网和远程将视频移入回收站？7 天后会永久删除。'))return;
+        await refreshRecycle({action:granted?'deny':'grant',device:d.id});
+        return '已更新权限，请在客户端刷新媒体库。';
+      });
+      return row;
+    }));
+    if(!data.devices.length)moveEmpty($('trashGrants'),'请先配对设备。');
+    if(!data.available)$('trashGrants').prepend(tip);
+    $('recycleCount').textContent=data.items.length+' 部';
+    $('recycleItems').replaceChildren(...data.items.map(v=>{
+      const row=moveRow(v.name,encGB(v.size)+' · '+new Date(v.expires).toLocaleString('zh-CN',{hour12:false})+' 到期');
+      const b=moveButton(row,'恢复',{});
+      b.disabled=!data.available;
+      b.onclick=busy(async()=>{
+        if(!confirm('将「'+v.name+'」恢复到原目录？'))return;
+        await refreshRecycle({action:'restore',token:v.token});
+        return '已恢复，请在客户端刷新媒体库。';
+      });
+      return row;
+    }));
+    if(!data.items.length)moveEmpty($('recycleItems'),'回收站为空。');
+    if(!data.available)$('recycleItems').prepend(tip);
+  }catch(e){
+    if(trash)throw e;
+    if(version===recycleVersion)empty('回收站未就绪，请检查播放服务。');
+  }
+}
+$('reloadRecycle').onclick=()=>refreshRecycle();
+let encConfig, encSerial=0, encTimer;
+const encGB=n=>(n/1e9).toFixed(1)+' GB';
+const encStates={checking:'正在检查',encoding:'转码中',ready:'已完成',queued:'排队中',skipped:'已跳过',space:'等待空间',failed:'失败',removed:'已清理'};
+function estimateCopy(){
+  const rate=Number($('encRate').value);
+  $('encEstimate').textContent='按当前码率，2 小时影片约占 '+(rate*.9).toFixed(1)+' GB。';
+}
+$('encRate').oninput=estimateCopy;
+function showEncode(data){
+  const {config:c,counts:n,active,jobs}=data;
+  const blocked=c.paused||data.busy;
+  const label=!data.writable?'等待硬盘':!data.enabledTools?'缺少工具':!c.enabled?'未开启':c.paused?'已暂停':data.busy?'播放或传输优先':active?'处理中':n.space?'空间不足':'已开启';
+  badge('encBadge',label,c.enabled&&!blocked&&data.enabledTools);
+  $('encNotice').textContent=!data.writable?'请在「文件共享」开启可写共享，或重新应用原共享范围。不会向系统卡写入新副本。':data.note||(!data.enabledTools?'需要 FFmpeg 和 ffprobe，安装后即可开始。':
+    !c.enabled?'开启后每 3 分钟扫描一次媒体库，自动处理高码率影片。':
+    c.paused?'队列已暂停，继续后从暂停位置处理。':data.busy?'正在为播放或搬移让出资源，空闲后自动继续。':
+    '空闲时逐个处理，最高 '+c.height+'p · '+c.kbps/1000+' Mbps。');
+  $('encInstall').hidden=data.enabledTools;
+  $('encToggle').disabled=!c.enabled&&(!data.enabledTools||!data.writable);
+  $('encToggle').textContent=c.enabled?'关闭自动转码':'开启自动转码';
+  $('encScan').hidden=$('encPause').hidden=!c.enabled;
+  $('encPause').textContent=c.paused?'继续转码':'暂停';
+  $('encRetry').hidden=!c.enabled||!(n.failed||n.space||jobs.some(j=>j.state==='ready'&&!j.disk&&j.reason));
+  $('encClear').disabled=!!active||!n.ready;
+  $('encSave').disabled=!!active;
+  $('encCounts').textContent=(n.ready||0)+' / '+(n.queued||0);
+  $('encUsage').textContent=encGB(data.used);
+  $('encSpace').textContent=data.writable?encGB(data.free):'不可写';
+  if(JSON.stringify(encConfig)!==JSON.stringify(c)){
+    $('encHeight').value=c.height;$('encRate').value=c.kbps/1000;
+    $('encLimit').value=c.limit;$('encReserve').value=c.reserve;estimateCopy();
+  }
+  encConfig=c;
+  const current=jobs.find(j=>j.key===active);
+  $('encProgress').hidden=!current;
+  if(current){
+    $('encName').textContent=current.name;
+    $('encBar').value=data.percent;
+    $('encTime').textContent=data.percent+'% · '+(blocked?'暂停中':data.eta?'约剩 '+Math.ceil(data.eta/60)+' 分钟':'估算时间中');
+  }
+  $('encStats').textContent='共 '+data.total+' 部 · 跳过 '+(n.skipped||0)+' · 失败 '+(n.failed||0)+' · 等待空间 '+(n.space||0)+(jobs.length<data.total?' · 显示前 100 项':'');
+  const rows=jobs.map(j=>moveRow(j.name,[j.key===active&&blocked?'已暂停':encStates[j.state],j.reason,
+    j.size?j.height+'p · '+encGB(j.size)+(j.disk?' · 移动硬盘':' · 系统卡待迁移'):'',j.encoder==='libx264'?'软件编码':j.encoder==='h264_v4l2m2m'?'硬件编码':''].filter(Boolean).join(' · ')));
+  jobs.forEach((job,i)=>{
+    if(job.state==='ready')moveButton(rows[i],'清理副本',{key:job.key,action:'clean'});
+    if(c.enabled&&job.state==='removed')moveButton(rows[i],'重新生成',{key:job.key,action:'retry'});
+  });
+  $('encJobs').replaceChildren(...rows);
+}
+$('encJobs').onclick=e=>{
+  const button=e.target.closest('button[data-key]');
+  if(!button)return;
+  const {action,key}=button.dataset;
+  if(action==='clean'&&!confirm('删除这一份流畅版？原片会保留，之后可手动重新生成。'))return;
+  busy(async()=>{await pollEncode(action,undefined,key);return action==='clean'?'已清理副本。':'已加入转码队列。';})();
+};
+async function pollEncode(action,config,key){
+  clearTimeout(encTimer);
+  const ticket=++encSerial;
+  try{
+    const res=await fetch('/admin/api/transcode',{method:action?'POST':'GET',cache:'no-store',
+      headers:{'X-LitePlay':'1','Content-Type':'application/json'},
+      body:action?JSON.stringify({encode:{action,config,key}}):undefined});
+    if(!res.ok)throw Error(res.status===409?'请等待当前任务和播放结束。':res.status===400?'请检查码率和空间设置。':'转码服务未就绪，请检查媒体盘和服务状态。');
+    const data=await res.json();
+    if(ticket!==encSerial)return;
+    showEncode(data);
+    if(!data.enabledTools){
+      const tool=await api('ffmpeg-status');
+      $('encInstall').disabled=tool.state==='installing';
+      if(tool.state==='installing')$('encNotice').textContent='正在通过系统软件源安装 FFmpeg…';
+      if(tool.state==='failed')$('encNotice').textContent='安装失败，请检查树莓派网络和软件源后重试。';
+    }
+  }catch(err){
+    $('encNotice').textContent=err.message;
+    if(action)throw err;
+  }finally{
+    if(ticket===encSerial&&location.hash==='#transcode'&&!$('home').hidden)encTimer=setTimeout(()=>pollEncode(),4000);
+  }
+}
+$('encInstall').onclick=busy(async()=>{
+  if(!confirm('通过树莓派系统软件源安装 FFmpeg 及所需依赖？'))return;
+  await api('ffmpeg-install',{mode:'confirm'});await pollEncode();
+  return '请等待安装完成。';
+});
+$('encToggle').onclick=busy(async()=>{
+  if(encConfig.enabled&&!confirm('停止当前任务并关闭自动转码？已完成的副本仍可播放。'))return;
+  await pollEncode('save',{...encConfig,enabled:!encConfig.enabled,paused:false});
+  return encConfig.enabled?'已开启自动转码。':'已关闭自动转码。';
+});
+$('encSave').onclick=busy(async()=>{
+  for(const field of ['encRate','encReserve','encLimit'])if(!$(field).value||!$(field).reportValidity())throw Error('请检查参数。');
+  await pollEncode('save',{...encConfig,height:+$('encHeight').value,kbps:Math.round($('encRate').value*1000),limit:+$('encLimit').value,reserve:+$('encReserve').value});
+  return '设置已保存，已完成的副本将保留。';
+});
+$('encPause').onclick=busy(async()=>{await pollEncode(encConfig.paused?'resume':'pause');return '已更新队列。';});
+$('encScan').onclick=busy(async()=>{await pollEncode('scan');return '已安排扫描，当前任务结束后执行。';});
+$('encRetry').onclick=busy(async()=>{await pollEncode('retry');return '已安排重试。';});
+$('encClear').onclick=busy(async()=>{
+  if(!confirm('关闭自动转码并删除全部流畅版？原片和观看进度都会保留。'))return;
+  await pollEncode('clean');return '已清理全部流畅版。';
 });
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
 busy(async()=>openHome(await api('session')))();

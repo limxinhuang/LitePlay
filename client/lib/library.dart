@@ -552,6 +552,49 @@ class _LibraryState extends State<LibraryPage> {
     ],
   );
 
+  bool recycling = false;
+  Future<void> trash(Entry entry) async {
+    if (recycling || opening || busy || entry.folder) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('移入回收站？'),
+        content: SingleChildScrollView(
+          child: Text(
+            '「${entry.name}」将从树莓派媒体库移除，所有设备都会受影响。\n\n7 天内可在管理中心的「媒体库 → 回收站」恢复。到期后自动永久删除。',
+          ),
+        ),
+        actions: [
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('移入回收站', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || recycling) return;
+    setState(() => recycling = true);
+    String message;
+    try {
+      await widget.api.trash(entry);
+      message = '已移入回收站，7 天内可恢复。';
+    } catch (e) {
+      message = e is ApiFailure ? e.message : '未能确认结果，请刷新媒体库或检查回收站。';
+    } finally {
+      if (mounted) setState(() => recycling = false);
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+    await load();
+  }
+
   Widget row(Entry entry) {
     final icon = entry.folder ? Icons.folder_rounded : Icons.movie_outlined;
     return Material(
@@ -605,6 +648,13 @@ class _LibraryState extends State<LibraryPage> {
                 entry.folder ? Icons.chevron_right : Icons.play_arrow_rounded,
                 color: entry.folder ? muted : accentBlue,
               ),
+              if (!entry.folder && widget.api.canTrash && !remoteMode)
+                IconButton(
+                  tooltip: '删除视频',
+                  onPressed: recycling ? null : () => trash(entry),
+                  color: muted,
+                  icon: const Icon(Icons.delete_outline_rounded, size: 21),
+                ),
             ],
           ),
         ),

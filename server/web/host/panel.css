@@ -167,3 +167,15 @@ button:disabled { cursor:default; box-shadow:none; opacity:.58 }
 #pairBox .pairFields button {align-self:end}
 #moveCard:has(#pairBox:not([hidden])) #moveNote{display:none}
 #savedPrint {font-variant-numeric:tabular-nums;word-break:break-word}
+#systemTabs:not([hidden]) {flex-wrap:wrap}
+#systemTabs a {white-space:nowrap;min-width:max-content}
+#encodeCard {background:linear-gradient(115deg,#fff,#f3f7ff)}
+.encSummary,.encFields {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.encSummary {margin-top:24px;border-top:1px solid var(--line);padding-top:18px;color:#536986;font-size:14px}
+.encSummary strong {display:block;font-size:clamp(16px,2vw,24px);color:#142b55;line-height:1.8;font-variant-numeric:tabular-nums}
+.encFields {grid-template-columns:repeat(2,minmax(0,1fr))}
+#encProgress {margin-top:18px;overflow-wrap:anywhere}
+#encBar {width:100%;height:12px;accent-color:var(--accent);margin-top:10px}
+#encJobs {max-height:520px;overflow:auto;overflow-wrap:anywhere}
+#encNotice {color:#2549af}
+@media(max-width:560px){.encSummary{gap:6px;font-size:12px}.encFields{grid-template-columns:1fr;gap:2px}#systemTabs a{padding:4px 7px;font-size:13px}}

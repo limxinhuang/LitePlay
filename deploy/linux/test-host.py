@@ -164,6 +164,23 @@ class Testing(unittest.TestCase):
             self.assertEqual(result["uuid"],uuid)
             self.assertEqual("legacy_uuid" in result, location.startswith(".local"))
 
+    def test_ffmpeg_consent(self):
+        host=object.__new__(agent.Host)
+        host.cfg=dict(uuid=uuid)
+        host.ffmpeg_install=None
+        with patch.object(agent.os,"access",return_value=False),patch.object(agent.subprocess,"Popen") as spawn:
+            self.assertEqual(host.action({"op":"ffmpeg-status"},b"")["state"],"missing")
+            with self.assertRaises(agent.Refused):
+                host.action({"op":"ffmpeg-install"},b"")
+            spawn.assert_not_called()
+            spawn.return_value.poll.return_value=None
+            for _ in range(2):
+                self.assertEqual(host.action({"op":"ffmpeg-install","mode":"confirm"},b"")["state"],"installing")
+            spawn.assert_called_once()
+            self.assertEqual(spawn.call_args.args[0],["/usr/bin/apt-get","-y","--no-install-recommends","--no-remove","install","ffmpeg"])
+            spawn.return_value.poll.return_value=1
+            self.assertEqual(host.action({"op":"ffmpeg-status"},b"")["state"],"failed")
+
     def test_receiver_boundary(self):
         host=object.__new__(agent.Host)
         host.cfg=dict(share="off",uuid=uuid)

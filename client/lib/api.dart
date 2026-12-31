@@ -113,8 +113,33 @@ class LibraryApi {
     _route = next;
   }
 
-  Future<Uri> playback(String id) async {
-    final uri = stream(id);
+  String? _variant;
+  String? _video;
+  int _height = 0;
+  bool usingCopy = false;
+  bool canTrash = false;
+  bool get hasCopy => _variant != null;
+  String get copyLabel => _height > 0 ? '${_height}p 流畅' : '流畅';
+
+  Future<Uri> playback(String id, {String quality = 'auto'}) async {
+    var uri = stream(id);
+    usingCopy = false;
+    if (id == _video &&
+        hasCopy &&
+        (quality == 'copy' || (quality == 'auto' && outside))) {
+      final copy = uri.replace(queryParameters: {'variant': _variant!});
+      try {
+        await _call(copy, head: true);
+        if (quality == 'copy' || outside) {
+          uri = copy;
+          usingCopy = true;
+        }
+      } on ApiFailure {
+        // The cache can be cleaned between the two HEAD requests.
+        _variant = null;
+        await _call(uri, head: true);
+      }
+    }
     if (_route == null) return uri;
     return _route!.playback(uri, headers['Authorization']!);
   }
@@ -190,6 +215,16 @@ class LibraryApi {
       switch (response.statusCode) {
         case 200:
         case 201:
+          if (url.path == '/folders') {
+            canTrash = response.headers['x-liteplay-trash'] == '7';
+          }
+          if (head && !url.hasQuery) {
+            final token = response.headers['x-liteplay-variant'] ?? '';
+            _variant = RegExp(r'^[a-f0-9]{32}$').hasMatch(token) ? token : null;
+            _height =
+                int.tryParse(response.headers['x-liteplay-height'] ?? '') ?? 0;
+            _video = url.pathSegments.last;
+          }
           return head
               ? <String, dynamic>{}
               : jsonDecode(utf8.decode(response.bodyBytes)) as Json;
@@ -210,7 +245,12 @@ class LibraryApi {
         case 404:
           throw const ApiFailure('文件或目录已变化，请返回并刷新。');
         case 403:
+          if (url.path.startsWith('/trash/')) {
+            throw const ApiFailure('请在管理中心的「设备」页允许这台设备删除视频。');
+          }
           throw const ApiFailure('没有访问权限，请检查目录权限。');
+        case 423:
+          throw const ApiFailure('未移入回收站。请刷新列表，检查共享范围和硬盘写入权限。');
         case 503:
           throw const MediaOffline();
         default:
@@ -237,6 +277,18 @@ class LibraryApi {
         .replace(queryParameters: id == null ? null : {'id': id});
     final data = await _call(uri);
     return (data['items'] as List).map((e) => Entry.fromJson(e)).toList();
+  }
+
+  Future<void> trash(Entry entry) async {
+    if (!canTrash ||
+        entry.folder ||
+        !RegExp(r'^[0-9a-f]{32}$').hasMatch(entry.id)) {
+      throw const ApiFailure('只能删除已授权的视频。');
+    }
+    await _call(
+      _base.replace(pathSegments: ['trash', entry.id]),
+      body: {'video': entry.id},
+    );
   }
 
   Future<List<Recent>> recent() async {

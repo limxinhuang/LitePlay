@@ -27,21 +27,41 @@ async function run(){
     await page.click('#enter');
     await page.waitForSelector('#home');
     const visit=async name=>{
-      if(['remote','disk','samba'].includes(name)){
+      if(['remote','disk','samba','transcode'].includes(name)){
         await page.click('nav a[href="#settings"]');
         await page.click('#systemTabs a[href="#'+name+'"]');
       }else await page.click('nav a[href="#'+name+'"]:visible');
       await page.waitForSelector('[data-page="'+name+'"]:visible');
-      await page.waitForSelector('nav a[href="#'+(['disk','samba','remote'].includes(name)?'settings':name)+'"][aria-current]');
+      await page.waitForSelector('nav a[href="#'+(['disk','samba','remote','transcode'].includes(name)?'settings':name)+'"][aria-current]');
     };
     await page.waitForSelector('#dashboard');
     await page.waitForSelector('#percent:not(:empty)');
     await shot('panel');
+    await visit('transcode');
+    await page.waitForFunction(()=>document.querySelector('#encRate').value==='4');
+    assert.equal(await page.inputValue('#encHeight'),'1080');
+    await page.click('#encSave >> xpath=ancestor::details/summary');
+    await page.fill('#encRate','3.8');
+    await page.click('#encSave');
+    await page.waitForFunction(()=>document.querySelector('#feedback').textContent.includes('设置已保存'));
+    await page.click('#encSave >> xpath=ancestor::details/summary');
+    if(await page.isEnabled('#encToggle')){
+      await page.click('#encToggle');
+      await page.waitForSelector('#encPause:visible');
+      await page.click('#encPause');
+      await page.waitForFunction(()=>document.querySelector('#encPause').textContent.includes('继续'));
+      await page.click('#encPause');
+    }
     await visit('library');
+    await page.waitForFunction(()=>document.querySelector('#recycleItems').textContent.includes('回收站为空'));
     await page.waitForSelector('#scan:enabled');
     await page.click('#scan');
     await page.waitForSelector('#breakdown');
     await visit('devices');
+    page.on('dialog',d=>d.accept());
+    await page.click('#trashGrants button:text-is("允许删除")');
+    await page.click('#trashGrants button:text-is("关闭删除权限")');
+    await page.waitForSelector('#trashGrants button:text-is("允许删除")');
     await page.click('#add');
     await page.waitForSelector('#pairCode:not(:empty)');
     await page.click('#cancel');
@@ -55,7 +75,6 @@ async function run(){
     await page.setInputFiles('#linkFile',process.env.LITEPLAY_TEST_BINDING);
     await page.selectOption('#relayMode','on');
     await page.fill('#relayLimit','15');
-    page.on('dialog',d=>d.accept());
     await page.click('#saveRelay');
     await page.waitForFunction(()=>document.querySelector('#relayState').textContent==='等待连接');
     await page.reload();
@@ -192,6 +211,8 @@ async function run(){
       await shot('library-'+width);
       await visit('remote');
       await shot('remote-'+width);
+      await visit('transcode');
+      await shot('transcode-'+width);
       assert.equal(await page.isVisible('#moveCard'),false);
       await visit('move');
       assert.equal(await page.isVisible('#moveCard'),true);

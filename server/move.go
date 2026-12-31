@@ -137,6 +137,11 @@ func (a *access) serveMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.move.bridge != nil {
+		if a.s != nil && a.s.versions != nil && r.Method == "PUT" && r.URL.Path == moveproto.Root+"/chunk" {
+			q := a.s.versions
+			q.transfer.Add(1)
+			defer func() { q.lastTransfer.Store(time.Now().Unix()); q.transfer.Add(-1) }()
+		}
 		a.move.forward(w, r, "", adminMoveRequest{})
 		return
 	}

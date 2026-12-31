@@ -142,9 +142,16 @@ func run() error {
 	}
 	defer local.Close()
 	gate := newAccess(s)
+	if *hosted {
+		s.versions, err = newRenditions(s, *data)
+		if err != nil {
+			log.Print("副本目录或队列不可用，保留原画播放")
+		}
+	}
 	if *hosted && os.Getenv("LITEPLAY_MOVE_FD") != "" {
 		if conn, err := inheritedMoveConn(); err == nil {
 			gate.move = newMoveProxy(conn, os.Getenv("LITEPLAY_RELAY_DIR"), s.playing)
+			s.vault = gate.move.vault
 			defer gate.move.close()
 		} else {
 			log.Print("视频搬移助手不可用，播放继续")
@@ -189,6 +196,18 @@ func run() error {
 	log.Printf("LitePlay 本机地址 http://%s", address)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if s.vault != nil {
+		c, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); s.recycleLoop(c) }()
+		defer func() { cancel(); <-done }()
+	}
+	if s.versions != nil {
+		worker, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); s.versions.loop(worker) }()
+		defer func() { cancel(); <-done }()
+	}
 	if dir := os.Getenv("LITEPLAY_RELAY_DIR"); *hosted && *lan != "" && dir != "" {
 		go gate.watchRemote(ctx, dir, *lan)
 	}

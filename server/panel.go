@@ -300,7 +300,7 @@ func (p *panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		payload = data
-	case "status", "mount", "unmount", "share", "smbpassword", "scanmode", "restart", "rollback":
+	case "status", "mount", "unmount", "share", "smbpassword", "scanmode", "restart", "rollback", "ffmpeg-install", "ffmpeg-status":
 		if !panelDecode(w, r, &q) || len(q.Secret) > 200 || len(q.UUID) > 40 || len(q.Mode) > 16 {
 			fail(w, 400)
 			return

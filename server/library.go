@@ -8,10 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
 type server struct {
+	trashMu    sync.Mutex
+	vault      vaultCall
+	versions   *renditions
 	streams    atomic.Int64
 	lastPlay   atomic.Int64
 	volume     volumeGuard

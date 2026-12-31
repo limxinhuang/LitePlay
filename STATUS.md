@@ -1,5 +1,5 @@
 # 开发交接
-最新进度见文末。树莓派 2010 与 Windows 0.9.3.2010 支持电脑一次配对后播放和传文件，包含 2009 的暂存回收。见[Windows 使用说明](README.md#Windows-看片和搬移)、[打包说明](README.md#构建和发布)和[中转切换](docs/MOVE_MIGRATION.md)。
+最新进度见文末。树莓派 2012、Windows 0.10.1.2012 与 Android 0.9.1 支持[删除原片与 7 天回收站](README.md#客户端删除和恢复)和存放在移动硬盘上的[远程 1080p 副本](README.md#远程播放用的-1080p-副本)，保留一次配对和暂存回收。见[Windows 使用说明](README.md#Windows-看片和搬移)、[打包说明](README.md#构建和发布)和[中转切换](docs/MOVE_MIGRATION.md)。
 
 M1 至 M4 代码已交付。用户已用上一阶段家庭测试包在 2015 年 MacBook Air（macOS 12.x）和手机上验证样本播放、进度拖动及断点续播。M5 已实现 macOS 客户端工程、Intel Mac 服务端部署示例、外接盘重连和稳定性测试。默认只监听本机。Mac 原生构建、真实挂载、登录启动及整夜运行仍待验收，见 [Mac 指南](docs/MACOS.md)。电视旧版已安装并配对，用户反馈进入媒体库后方向键无响应。Android 0.5.1 已调整电视目录焦点，待电视复测。用户确认手机亮度和进度拖动正常。0.5.2 已将手机右侧纵滑改为直接调节系统媒体音量。用户反馈播放过程中会自动息屏，0.5.3 已启用 Android 播放亮屏，待实机复测。iPad Safari 尚待实测反馈。
 
@@ -809,3 +809,31 @@ Windows amd64，PowerShell 7.7.0，Go 1.26.12，Flutter 3.50.4，Dart 3.14.4，L
 - 在项目外临时 Go 模块引用本地 server，复制 player_windows*.go 并模拟 bundledAddress，执行 `go test -mod=mod -count=1 -v .` 通过两项 Windows 凭据测试，覆盖 DPAPI、重启恢复、拒绝绑定及已有绑定保护。desktop 下执行 `flutter test --no-pub -r expanded` 通过 6 项，`dart analyze` 无问题。Node 24、Chrome 和本机 Playwright，设置 LITEPLAY_BROWSER_TEST=1 后执行 `go -C server test -count=1 -run '^TestHostBrowser$' -v -timeout=185s .` 通过。浏览器成功审批使用模拟响应，回环自签名证书有握手提示。
 - `pwsh -NoProfile -File move_ui/build-portable.ps1 -DartOnly -Destination <临时目录> -RelayAddressFile <本机地址文件>` 复用未改动的原生视图 DLL，重建 Flutter 和 Go，检查文件版本及中转地址后用 `python -B deploy/publish.py windows <临时目录>/LitePlay.exe` 发布。Windows 0.9.3.2010 为 46233088 字节。执行 `python -B build.py pi --number 2010` 生成同签名安装包和 7210989 字节的 LitePlay-2010.lpu。SHA256SUMS 5 项和 `git diff --check` 通过。
 - WSL Ubuntu 运行 `LITEPLAY_DIST="$PWD/releases/RaspberryPi" python3 -B deploy/linux/test-host.py` 通过 7 项。WSL 提示 root 的 systemd 用户会话启动失败，不影响隔离测试。本轮最终验证无失败项。未升级真实树莓派、替换正在运行的 Windows 客户端或调整中转服务。下一步在管理中心上传 2010，核实原取消批次暂存清零，并用新电脑实测一次配对、退出再开、局域网与异地播放和临时样本仅复制。
+
+## 2026-12-30 · Windows 远程播放实机排查
+
+- `git push origin refs/heads/main:refs/heads/main` 推送 15 个提交。用 `git ls-remote --heads origin refs/heads/main` 与本地 main 比对，均为 30d2716。
+- Windows 运行的是 0.9.2.2008。PowerShell 用 `Get-Process LitePlay`、`netstat.exe -ano -p TCP` 和 `Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine` 采样，实际连接 18083，CPU 通常 1% 至 3%，可见视频硬解。用户确认卡顿时缓冲接近零。网卡总接收不可直接视作视频速率，独立 curl HEAD 探测未完成 TLS 握手，不纳入判断。
+- 经 `ssh test` 只读执行 `ss -tinH state established '( sport = :18083 or sport = :18093 )'`，21 秒内 8 次采样。主连接从家庭端接收约 6.06 Mbps，发往客户端已确认约 6.04 Mbps，该发送连接没有新增重传。原画数据供给跟不上播放，未定位具体限速点。未修改服务、网络或客户端。下一步在停播时复测家庭端中转测速，对比同片局域网播放和远程缓冲，确认家庭上行、树莓派 Wi-Fi 和中转线路各自影响。
+- 同日补测云端到本机。Windows PowerShell 通过 Python 子进程运行 `ssh -T -o Compression=no -o BatchMode=yes test`，核实为同一台 ECS，空闲出网约 0.42 Mbps。远端 Python 在内存生成 4 MiB 合成数据，以 16 Mbps 为目标发送。完整接收，首个 32 KiB 后计时约 2.05 秒，折合约 16.25 Mbps。仅证明该 SSH 路径当时能超过 6 Mbps，未测最大带宽，也未覆盖播放端口和家庭上行。无失败项，下一步在停止播放与搬移时比较管理页中转测速。
+
+## 2026-12-30 · 树莓派 2011 空闲转码与 Windows、安卓清晰度选择
+
+- 树莓派管理中心「设置 → 视频转码」可手动开启和暂停队列、扫描、重试、清理、设置分辨率和码率、查看进度和预计剩余时间。初始关闭，默认 1080p 总码率 4 Mbps。FFmpeg 缺失时可由管理员明确确认从系统软件源安装。先试 V4L2 H.264 编码，失败后尝试低优先级 libx264。播放或搬移上传让出资源，重启后恢复队列，未完成项从头编码。
+- 媒体根目录保持只读。副本和队列按媒体库及卷存于系统盘应用数据目录，默认配额 48 GB，预留 12 GB 可用空间。完整扫描回收过期副本，播放复核源文件标识，独立 ETag 及 Range 防止混读。客户端从原片 HEAD 获取副本标识，远程优先副本、直连默认原画，手动切换沿用原片进度。副本仅第一条音轨，无字幕，低码率和 HDR 跳过。网页播放器不变。
+- Windows x64、PowerShell 7、Go 1.26.12、CGO_ENABLED=0、GOPROXY=off、FFmpeg 9.0.1。执行 `go -C server test -p 2 -count=1 -short -timeout=360s ./...` 和 `go -C server vet .` 均通过。`go -C server test -count=1 -run '^TestRendition' -v -timeout=150s .` 通过，4 秒 1920×1080 临时合成片转为 H.264/AAC，约 2.02 MB，支持跳转解码。先前小尺寸样本也通过无放大检查。覆盖队列恢复、鉴权、低码率跳过、Range、陈旧标识拒绝、清理保护和原片删除回收。
+- 以 GOOS=linux、GOARCH=amd64 运行 `go -C server test -c -o <临时文件> .`，经 WSL Ubuntu 的 `--exec` 运行 `-test.run '^TestRendition(LinuxPause|Queue)$'` 通过。初次 PowerShell 和 WSL 的参数转义导致错误，改用直接传参修复。Linux 测试用临时 sleep 进程实测播放、搬移、手动暂停和恢复。Node 与 Chrome 下通过 `node --check server/web/host/panel.js` 和设置 LITEPLAY_BROWSER_TEST=1 后的 `go -C server test -count=1 -run '^TestHostBrowser$' -v -timeout=185s .`。回环自签名证书有握手提示，桌面和窄屏管理页面测试通过。
+- client、desktop 分别运行 `flutter test --no-pub -r expanded` 通过 31 项和 6 项。修复一处测试代码样式后 `dart analyze lib test` 和桌面 `dart analyze` 均无问题。Windows 首次构建发现 desktop/pubspec.lock 仍记录旧 client 版本，使用 `dart pub get --offline` 更新这项本地引用。执行 `pwsh -NoProfile -File move_ui/build-portable.ps1 -DartOnly -Destination <临时目录> -RelayAddressFile <本机地址文件>` 复用原生视图 DLL，重建 Go 和 Dart 后核对版本和中转地址，用 `python -B deploy/publish.py windows <临时目录>/LitePlay.exe` 发布 Windows 0.10.0.2011。
+- `python -B build.py android` 发布 Android 0.9.0+16，Gradle 有未来版本弃用警告。`apksigner verify --verbose` 通过，`aapt dump badging` 确认两种 ARM 架构。`python -B build.py pi --number 2011` 生成签名升级包与安装器。WSL Ubuntu 运行 `LITEPLAY_DIST="$PWD/releases/RaspberryPi" python3 -B deploy/linux/test-host.py` 通过 8 项，含模拟安装授权，未实际调用 apt。WSL 的 systemd 用户会话警告未影响测试。用 Get-FileHash 验证 releases/SHA256SUMS 全部 5 项，git diff --check 通过。
+- 无未解决的测试失败。未接入用户树莓派、使用用户片源、修改中转或安装到设备。下一步在真实 Pi 4B 上确认 ffmpeg/ffprobe 的 fd 输入、硬件编码器可用性、温度、速度及长片转码稳定性。用测试片实测 Windows 和安卓的原画切换、拖动、续播及跨网缓冲表现。
+
+## 2026-12-30 · 2012 移动硬盘转码与 7 天回收站
+
+- 在开启可写共享的受管主机上，接收助手校验挂载和私有目录归属，通过 Unix 套接字传递单个文件描述符。播放进程仍只读访问媒体根目录。副本、转码中的文件和回收站位于共享根的 `.lpmove-keep`，不可写时不回退到系统卡。系统盘只保留队列、数据库等应用数据。启用自动转码后迁移 2011 已完成的副本，回读校验并保存队列后再删除系统卡旧文件。
+- 管理中心「设备」按设备和媒体卷显式授权。Windows、安卓在局域网和远程均需二次确认，按目录索引 ID 移入回收站，禁止覆盖和任意路径。管理中心「媒体库」恢复。启动及每 15 分钟复查满 7 天的记录，按文件身份、大小和修改时间复核，离线或不匹配时保留。恢复前保留原共享范围及原目录。
+- Windows x64、PowerShell 7、Go 1.26.12（CGO_ENABLED=0、GOPROXY=off）执行 `go -C server test -p 2 -count=1 -short -timeout=360s ./...` 和 `go -C server vet .` 通过。最终调整剩余空间查询和授权状态后重跑 `go -C server test -count=1 -run '^TestRendition' -v -timeout=150s .` 通过。FFmpeg 9.0.1 使用 4 秒临时测试片生成 1080p H.264/AAC，另测迁移、离线、丢失副本回退。
+- GOOS=linux GOARCH=amd64 下 `go -C server test -c -o <临时文件> .`，WSL Ubuntu 执行 `-test.v -test.run '^Test(RenditionLinuxPause|RenditionQueue|RenditionMigration|VaultLinux)$'` 四项通过。临时目录和模拟挂载探针，实际 Unix socketpair、文件描述符及重命名，测试权限、硬链接、恢复冲突、模拟 6 天和 8 天、离线与文件变动。WSL 的 systemd 用户会话警告未影响结果。
+- `node --check server/web/host/panel.js` 通过。LITEPLAY_BROWSER_TEST=1 下用 Chrome 和 Playwright 执行 `go -C server test -count=1 -run '^TestHostBrowser$' -v -timeout=185s .`，覆盖删除授权开关、空回收站及转码设置。并行测试时一次等待登录页面 9 秒超时，单独重跑通过。回环自签名证书有 TLS 握手提示。
+- client 和 desktop 目录 `flutter test --no-pub -r expanded` 分别通过 32 和 6 项。客户端 `dart analyze lib test` 和桌面端 `dart analyze` 通过。用 `pwsh -NoProfile -File move_ui/build-portable.ps1 -DartOnly -Destination <临时目录> -RelayAddressFile <本机地址文件>` 和 `python -B deploy/publish.py windows <临时目录>/LitePlay.exe` 发布，核对中转地址和版本 0.10.1.2012。用 `python -B build.py android` 发布 0.9.1+17，Gradle 有弃用提醒，`apksigner verify --verbose` 和 `aapt dump badging` 验证签名及两种 ARM 架构。
+- `python -B build.py pi --number 2012` 发布安装器及升级包。WSL Ubuntu 运行 `LITEPLAY_DIST="$PWD/releases/RaspberryPi" python3 -B deploy/linux/test-host.py` 8 项通过。`Get-FileHash` 核对 releases/SHA256SUMS 全部 5 项通过，`git diff --check` 通过。没有部署到用户设备、触碰实际片源或变更中转。
+- 下一步用临时样片在 Pi 4B 验证实际 ext4 / NTFS3 挂载权限、旧副本迁移及空间、重启和断盘恢复。实机验证 Windows / Android 的局域网和远程播放、删除与恢复，以及长片编码速度和温度。

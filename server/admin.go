@@ -87,12 +87,14 @@ func (a *access) checkAdmin(r *http.Request, logout bool) bool {
 func (a *access) adminAPI(w http.ResponseWriter, r *http.Request) {
 	op := strings.TrimPrefix(r.URL.Path, "/admin/api/")
 	var req struct {
-		Code        string   `json:"code"`
-		ID          int64    `json:"id"`
-		Name        string   `json:"name"`
-		Generation  uint64   `json:"generation"`
-		Directory   string   `json:"directory"`
-		Directories []string `json:"directories"`
+		Encode      *encodeRequest `json:"encode"`
+		Trash       *trashRequest  `json:"trash"`
+		Code        string         `json:"code"`
+		ID          int64          `json:"id"`
+		Name        string         `json:"name"`
+		Generation  uint64         `json:"generation"`
+		Directory   string         `json:"directory"`
+		Directories []string       `json:"directories"`
 	}
 	if r.URL.RawQuery != "" || r.Header.Get("X-LitePlay") != "1" {
 		fail(w, 403)
@@ -143,6 +145,10 @@ func (a *access) adminAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.Method + " " + op {
+	case "GET recycle", "POST recycle":
+		a.recycleAdmin(w, r, req.Trash)
+	case "GET transcode", "POST transcode":
+		a.s.versions.admin(w, r, req.Encode)
 	case "GET move-status":
 		a.moveAdmin(w, r, op, adminMoveRequest{})
 	case "POST approve-player":

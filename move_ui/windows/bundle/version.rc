@@ -1,6 +1,6 @@
 1 VERSIONINFO
-FILEVERSION 0,9,3,2010
-PRODUCTVERSION 0,9,3,2010
+FILEVERSION 0,10,1,2012
+PRODUCTVERSION 0,10,1,2012
 FILEOS 0x40004
 FILETYPE 1
 BEGIN
@@ -9,11 +9,11 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "FileDescription", "LitePlay"
-      VALUE "FileVersion", "0.9.3.2010"
+      VALUE "FileVersion", "0.10.1.2012"
       VALUE "InternalName", "LitePlay"
       VALUE "OriginalFilename", "LitePlay.exe"
       VALUE "ProductName", "LitePlay"
-      VALUE "ProductVersion", "0.9.3.2010"
+      VALUE "ProductVersion", "0.10.1.2012"
     END
   END
   BLOCK "VarFileInfo"

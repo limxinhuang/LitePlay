@@ -56,6 +56,15 @@ CREATE TABLE IF NOT EXISTS devices (
  created_at INTEGER NOT NULL,
  revoked_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS trash_grants (
+ device INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+ volume TEXT NOT NULL, PRIMARY KEY(device,volume)
+);
+CREATE TABLE IF NOT EXISTS recycle (
+ token TEXT PRIMARY KEY, volume TEXT NOT NULL, video TEXT NOT NULL, path TEXT NOT NULL,
+ size INTEGER NOT NULL, stamp INTEGER NOT NULL, filekey TEXT NOT NULL, expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS recycle_volume ON recycle(volume,expires);
 `
 
 func openDB(dir string) (*sql.DB, error) {
@@ -192,7 +201,8 @@ func (s *server) playback(id string, u *update) (progress, error) {
 func (s *server) recent() ([]progress, error) {
 	rows, err := s.db.Query(`SELECT id,path,position_ms,duration_ms,revision,updated_at
    FROM progress JOIN media ON media_id=id WHERE library=? AND position_ms>0 AND completed=0
-   ORDER BY updated_at DESC`, s.library)
+   AND NOT EXISTS(SELECT 1 FROM recycle WHERE volume=? AND video=media.id)
+   ORDER BY updated_at DESC`, s.library, s.trashVolume())
 	if err != nil {
 		return nil, err
 	}

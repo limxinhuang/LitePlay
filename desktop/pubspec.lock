@@ -219,7 +219,7 @@ packages:
       path: "../client"
       relative: true
     source: path
-    version: "0.8.4+15"
+    version: "0.9.1+17"
   liteplay_move_ui:
     dependency: "direct main"
     description:

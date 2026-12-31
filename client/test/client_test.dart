@@ -18,7 +18,136 @@ import 'package:material_ui/material_ui.dart';
 http.Response json(Object data, [int code = 200]) =>
     http.Response.bytes(utf8.encode(jsonEncode(data)), code);
 
+class OutsideTestApi extends LibraryApi {
+  OutsideTestApi({required super.client});
+  @override
+  bool get outside => true;
+}
+
 void main() {
+  testWidgets('只有授权设备显示删除，取消不提交，确认只传视频编号', (t) async {
+    final video = 'a' * 32;
+    var granted = false;
+    final writes = <http.Request>[];
+    final api = LibraryApi.lan(
+      '192.168.1.20',
+      token: 'x' * 43,
+      client: MockClient((r) async {
+        if (r.url.path == '/folders') {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'items': [
+                  if (writes.isEmpty)
+                    {'id': video, 'name': 'demo.mp4', 'kind': 'video'},
+                  {'id': 'b' * 32, 'name': 'folder', 'kind': 'folder'},
+                ],
+              }),
+            ),
+            200,
+            headers: granted ? {'x-liteplay-trash': '7'} : {},
+          );
+        }
+        if (r.method == 'PUT') {
+          writes.add(r);
+          return json({'expires': 1});
+        }
+        return json({'items': []});
+      }),
+    );
+    addTearDown(api.close);
+    await t.pumpWidget(MaterialApp(home: LibraryPage(api: api)));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('删除视频'), findsNothing);
+    granted = true;
+    await t.pumpWidget(const SizedBox.shrink());
+    await t.pumpWidget(MaterialApp(home: LibraryPage(api: api)));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('删除视频'), findsOneWidget);
+    for (final text in ['取消', '移入回收站']) {
+      await t.tap(find.byTooltip('删除视频'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('7 天内'), findsOneWidget);
+      expect(writes, isEmpty);
+      await t.tap(find.text(text));
+      await t.pumpAndSettle();
+    }
+    expect(writes.single.url.path, '/trash/$video');
+    expect(jsonDecode(writes.single.body), {'video': video});
+    expect(find.text('demo.mp4'), findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  test('自动走远程副本，清理后回到原画，进度沿用同一个视频', () async {
+    var exists = true;
+    final api = OutsideTestApi(
+      client: MockClient((r) async {
+        if (r.method == 'HEAD') {
+          if (r.url.hasQuery && !exists) return http.Response('', 404);
+          return http.Response(
+            '',
+            200,
+            headers: exists
+                ? {'x-liteplay-variant': 'a' * 32, 'x-liteplay-height': '1080'}
+                : {},
+          );
+        }
+        expect(r.url.path, '/progress/demo');
+        return json({
+          'position_ms': 15000,
+          'duration_ms': 60000,
+          'revision': 1,
+        });
+      }),
+    );
+    addTearDown(api.close);
+    await api.prepare('demo');
+    expect((await api.playback('demo')).queryParameters['variant'], 'a' * 32);
+    expect((await api.playback('demo', quality: 'original')).hasQuery, false);
+    exists = false;
+    expect((await api.playback('demo')).hasQuery, false);
+    expect(api.hasCopy, false);
+  });
+
+  testWidgets('局域网原画和手动 1080p 切换保留进度', (t) async {
+    final engine = FakeEngine();
+    final api = LibraryApi(
+      client: MockClient((r) async {
+        if (r.method == 'HEAD') {
+          return http.Response(
+            '',
+            200,
+            headers: {
+              'x-liteplay-variant': 'b' * 32,
+              'x-liteplay-height': '1080',
+            },
+          );
+        }
+        return json({'position_ms': 0, 'duration_ms': 60000, 'revision': 1});
+      }),
+    );
+    addTearDown(api.close);
+    await t.pumpWidget(
+      MaterialApp(
+        home: WatchPage(
+          api: api,
+          entry: const Entry('demo', 'movie'),
+          rewind: false,
+          createEngine: () => engine,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(api.usingCopy, false);
+    engine.position = 14500;
+    await t.tap(find.text('原画'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('1080p 流畅'));
+    await t.pumpAndSettle();
+    expect(api.usingCopy, true);
+    expect(engine.position, 14500);
+    expect(find.text('1080p'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('家庭直连与远程测速、缓冲时长和重试次数在窄屏可见', (t) async {
     t.view.physicalSize = const Size(320, 568);
     t.view.devicePixelRatio = 1;

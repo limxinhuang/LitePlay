@@ -101,6 +101,13 @@ func (w *measuredResponse) Write(p []byte) (int, error) {
 // 定期提交进度的播放器即使已经缓冲完成，也会保持活跃。
 func (a *access) servePlayback(w http.ResponseWriter, r *http.Request, id int64, stop <-chan struct{}) {
 	path := r.URL.Path
+	if strings.HasPrefix(path, "/trash/") && r.Method == "PUT" {
+		a.trashVideo(w, r, id)
+		return
+	}
+	if path == "/folders" && a.s.vault != nil && r.Header.Get("Authorization") != "" && a.s.canTrash(id) {
+		w.Header().Set("X-LitePlay-Trash", "7")
+	}
 	media := r.Method == "GET" && (strings.HasPrefix(path, "/stream/") || (strings.HasPrefix(path, "/hls/") && strings.HasSuffix(path, ".m4s")))
 	progress := r.Method == "PUT" && strings.HasPrefix(path, "/progress/")
 	if media || progress {

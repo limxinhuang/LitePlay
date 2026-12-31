@@ -43,6 +43,74 @@ class _WatchState extends State<WatchPage> {
   int start = 0;
   static const tray = MethodChannel('liteplay/tray');
   bool pauseOnStart = false;
+  String quality = 'auto';
+
+  Future<void> changeQuality(String value) async {
+    final player = engine;
+    if (player == null || !ready || closing || value == quality) return;
+    final api = widget.api;
+    final useCopy = value == 'copy' || (value == 'auto' && api.outside);
+    setState(() => quality = value);
+    if (useCopy == api.usingCopy) return;
+    final wasPaused = !player.playing;
+    final position = player.position;
+    setState(() => ready = false);
+    try {
+      if (!wasPaused) await player.toggle();
+      if (!mounted || closing) return;
+      final url = await api.playback(widget.entry.id, quality: value);
+      if (!mounted || closing) return;
+      start = position;
+      await player.open(url, position, api.configured ? {} : api.headers);
+      if (!mounted || closing) return;
+      if (wasPaused && player.playing) await player.toggle();
+      if (!mounted || closing) return;
+      setState(() {
+        ready = true;
+        wasPlaying = player.playing;
+        if (!api.hasCopy) quality = 'auto';
+      });
+    } catch (_) {
+      if (mounted && !closing) setState(() => error = '切换清晰度失败，请返回后重新播放。');
+    }
+  }
+
+  Widget qualityMenu() {
+    final api = widget.api;
+    final current = api.usingCopy ? api.copyLabel : '原画';
+    return PopupMenuButton<String>(
+      tooltip: '清晰度 · $current',
+      onSelected: changeQuality,
+      itemBuilder: (_) => [
+        CheckedPopupMenuItem(
+          value: 'auto',
+          checked: quality == 'auto',
+          child: Text(quality == 'auto' ? '自动 · $current' : '自动'),
+        ),
+        CheckedPopupMenuItem(
+          value: 'original',
+          checked: quality == 'original',
+          child: const Text('原画'),
+        ),
+        CheckedPopupMenuItem(
+          value: 'copy',
+          checked: quality == 'copy',
+          child: Text(api.copyLabel),
+        ),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+        child: Text(
+          api.usingCopy ? api.copyLabel.split(' ').first : '原画',
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.bold,
+            color: widget.mobile ? Colors.white : null,
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -395,6 +463,7 @@ class _WatchState extends State<WatchPage> {
             child: Text(notice),
           );
     final actions = [
+      if (ready && widget.api.hasCopy) qualityMenu(),
       if (p != null && ready) ...[trackMenu(p, true), trackMenu(p, false)],
     ];
 
