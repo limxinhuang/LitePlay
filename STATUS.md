@@ -1,5 +1,8 @@
 # 开发交接
-最新进度见文末。树莓派 2012、Windows 0.10.1.2012 与 Android 0.9.1 支持[删除原片与 7 天回收站](README.md#客户端删除和恢复)和存放在移动硬盘上的[远程 1080p 副本](README.md#远程播放用的-1080p-副本)，保留一次配对和暂存回收。见[Windows 使用说明](README.md#Windows-看片和搬移)、[打包说明](README.md#构建和发布)和[中转切换](docs/MOVE_MIGRATION.md)。
+
+[AI 接手指南](docs/AI_HANDOFF.md) · [安装、升级与验收](docs/DEPLOYMENT.md)
+
+最新进度见文末。树莓派 2012、Windows 0.10.1.2012 与 Android 0.9.1 支持[删除原片与 7 天回收站](README.md#客户端删除和恢复)和存放在移动硬盘上的[远程 1080p 副本](README.md#远程播放用的-1080p-副本)，保留一次配对和暂存回收。见[Windows 使用说明](README.md#windows-看片和搬移)、[打包说明](README.md#构建和发布)和[中转切换](docs/MOVE_MIGRATION.md)。
 
 M1 至 M4 代码已交付。用户已用上一阶段家庭测试包在 2015 年 MacBook Air（macOS 12.x）和手机上验证样本播放、进度拖动及断点续播。M5 已实现 macOS 客户端工程、Intel Mac 服务端部署示例、外接盘重连和稳定性测试。默认只监听本机。Mac 原生构建、真实挂载、登录启动及整夜运行仍待验收，见 [Mac 指南](docs/MACOS.md)。电视旧版已安装并配对，用户反馈进入媒体库后方向键无响应。Android 0.5.1 已调整电视目录焦点，待电视复测。用户确认手机亮度和进度拖动正常。0.5.2 已将手机右侧纵滑改为直接调节系统媒体音量。用户反馈播放过程中会自动息屏，0.5.3 已启用 Android 播放亮屏，待实机复测。iPad Safari 尚待实测反馈。
 
@@ -837,3 +840,10 @@ Windows amd64，PowerShell 7.7.0，Go 1.26.12，Flutter 3.50.4，Dart 3.14.4，L
 - client 和 desktop 目录 `flutter test --no-pub -r expanded` 分别通过 32 和 6 项。客户端 `dart analyze lib test` 和桌面端 `dart analyze` 通过。用 `pwsh -NoProfile -File move_ui/build-portable.ps1 -DartOnly -Destination <临时目录> -RelayAddressFile <本机地址文件>` 和 `python -B deploy/publish.py windows <临时目录>/LitePlay.exe` 发布，核对中转地址和版本 0.10.1.2012。用 `python -B build.py android` 发布 0.9.1+17，Gradle 有弃用提醒，`apksigner verify --verbose` 和 `aapt dump badging` 验证签名及两种 ARM 架构。
 - `python -B build.py pi --number 2012` 发布安装器及升级包。WSL Ubuntu 运行 `LITEPLAY_DIST="$PWD/releases/RaspberryPi" python3 -B deploy/linux/test-host.py` 8 项通过。`Get-FileHash` 核对 releases/SHA256SUMS 全部 5 项通过，`git diff --check` 通过。没有部署到用户设备、触碰实际片源或变更中转。
 - 下一步用临时样片在 Pi 4B 验证实际 ext4 / NTFS3 挂载权限、旧副本迁移及空间、重启和断盘恢复。实机验证 Windows / Android 的局域网和远程播放、删除与恢复，以及长片编码速度和温度。
+
+## 2026-12-31 · 开发交接和部署文档
+
+- 以 main 的 194a4f5 为程序基线。README 和 STATUS 顶部增加 [AI 交接指南](docs/AI_HANDOFF.md) 和 [部署指南](docs/DEPLOYMENT.md)，更新常驻版、中转和搬移文档中的旧包入口。这里只改文档，发行版本不变。
+- Windows x64、PowerShell 7.7、Python 3.15.2、Go 1.26.12。执行 `python -B build.py --help`、`python -B deploy/test-publish.py`（4 项通过）、`node --check server/web/host/panel.js` 和 `go -C server test -count=1 -run '^Test(UnifiedDesktopPair|MovePairCode|DesktopPlaybackPair)$' -v .`（本机回环 3 项通过）。解析两份指南的 6 段 PowerShell 代码，按文档执行 Get-FileHash 核对本地清单 5 项通过，核对中转归档仅含程序、启动脚本和校验清单。
+- 用临时 Python 脚本检查两份新指南、README、相关部署文档及本页顶部链接。首次发现 Windows 章节锚点大小写不一致，修正后 92 个本地链接及锚点复查通过。无未解决的检查失败。
+- 未重新打包、安装、换绑、部署或操作线上服务器。下一步仍是上一节的 Pi 4B 实机验收。换构建机时先核实原发布私钥及 Android 签名证书，勿将凭据放入仓库。

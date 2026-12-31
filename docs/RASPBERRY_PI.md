@@ -1,8 +1,10 @@
 # LitePlay 树莓派 4B 试播与部署
 
+> 当前常驻版请先读[部署与升级指南](DEPLOYMENT.md)。下方 M12 及更早的手动流程和磁盘转换均不属于常驻版安装步骤。
+
 ## M16 远程播放与统一管理中心
 
-已使用 M13 至 M15 常驻版时，停止播放和文件传输，在原 HTTPS 管理页「版本更新」上传 `LitePlay-1601.lpu` 即可。重新登录后在「系统设置」核对版本。用 1601 安装器全新安装时无需重复上传。云端中转为可选功能，详见[远程测速与排查](RELAY.md)。
+已使用 M13 起的同签名常驻版时，停止播放和文件传输，按[升级步骤](DEPLOYMENT.md#已有设备升级)上传新版 `.lpu`。使用同版安装器全新安装时无需重复上传。云端中转为可选功能，详见[远程测速与排查](RELAY.md)。
 
 管理地址仍是 `https://pi-server.local:8443/`，旧书签 `/admin` 和 `/admin/` 会自动跳回这里。概览显示主机状态、容量和实时播放。手机底栏的「系统」中可切换「系统设置」「媒体硬盘」「文件共享」。未挂盘或播放进程停止时，这些页面仍可用。重启播放服务后如未恢复，点击右上角刷新。
 
@@ -15,7 +17,7 @@
 在 Windows PowerShell 中可通过以下命令复制。把 `piuser` 换成树莓派的实际用户名。主机名解析失败时换成树莓派的实际 IP。
 
 ```powershell
-scp "$HOME/tmp/LitePlay-M13/install-liteplay.sh" piuser@pi-server.local:~/
+scp "./releases/RaspberryPi/install-liteplay.sh" piuser@pi-server.local:~/
 ```
 
 在树莓派终端执行一次
