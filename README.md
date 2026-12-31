@@ -6,7 +6,8 @@ LitePlay 是运行在家庭媒体盘上的视频库。树莓派常驻版提供�
 | --- | --- |
 | 接手开发或交给其他 AI | [开发交接指南](docs/AI_HANDOFF.md) · [最新开发记录](STATUS.md) |
 | 给已有树莓派升级 | [升级步骤](docs/DEPLOYMENT.md#已有设备升级) · [验收清单](docs/DEPLOYMENT.md#升级验收) |
-| 从零部署或换电脑 | [首次安装](docs/DEPLOYMENT.md#首次安装) · [配对客户端](docs/DEPLOYMENT.md#连接客户端) · [构建机准备](docs/DEPLOYMENT.md#构建机准备) |
+| 搭建开发环境 | [从零开始开发与验证](docs/DEPLOYMENT.md#全新开发环境) · [构建机准备](docs/DEPLOYMENT.md#构建机准备) |
+| 从零部署 | [首次安装](docs/DEPLOYMENT.md#首次安装) · [配对客户端](docs/DEPLOYMENT.md#连接客户端) |
 | 维护外网访问 | [远程播放](docs/DEPLOYMENT.md#远程播放) · [中转维护](docs/DEPLOYMENT.md#中转维护) |
 
 当前发行基线为树莓派 2012、Windows 0.10.1 和 Android 0.9.1。下文带 M 编号的章节保留阶段背景，常驻版安装和升级以[部署指南](docs/DEPLOYMENT.md)为准。
@@ -24,7 +25,7 @@ LitePlay 是运行在家庭媒体盘上的视频库。树莓派常驻版提供�
 
 需要 Python 3.10+ 和 cryptography、PowerShell 7.3+、Go 1.26.12、Flutter、LLVM-MinGW、Android SDK 等对应工具链。Windows 合并版默认从 `%LOCALAPPDATA%\LitePlay\relay-address.txt` 读取一行中转 IPv4 和端口，缺失时停止。可用 `pwsh -File move_ui/build-portable.ps1 -RelayAddressFile <地址文件>` 指定。应用包含地址，请勿公开分发。覆盖前请退出从发布目录启动的应用。
 
-树莓派使用项目外已有的签名密钥。默认从本地发布包中最大的构建号递增，最低从 2006 开始。换电脑或清空发布目录后，用 `python build.py pi --number 号码` 显式指定比已部署版本更高的构建号。需要在 Mac 上单独运行 `bash client/build-macos.sh` 构建 macOS 客户端。
+树莓派使用项目外已有的签名密钥。默认从本地发布包中最大的构建号递增，最低从 2006 开始。首次在新环境发布时，用 `python build.py pi --number 号码` 显式指定比已部署版本更高的构建号。需要在 Mac 上单独运行 `bash client/build-macos.sh` 构建 macOS 客户端。
 
 ## 远程播放用的 1080p 副本
 

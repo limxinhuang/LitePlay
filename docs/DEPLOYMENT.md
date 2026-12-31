@@ -11,6 +11,7 @@
 | 只想在家看片 | [挂载硬盘](#挂载硬盘与文件共享)后[配对播放器](#连接客户端)，可以跳过共享、中转和转码 |
 | 需要远程播放、Windows 搬移 | 先[检查中转](#远程播放)，再[连接客户端](#连接客户端) |
 | 想省带宽或在客户端删片 | 配好可写共享，再看[转码与回收站](#转码与回收站) |
+| 第一次在 Windows 上开发 | 按[全新开发环境](#全新开发环境)拉取源码、安装工具、运行本地测试 |
 | 只有 GitHub 源码，没有安装包 | 从[构建机准备](#构建机准备)开始。私有材料需单独交接 |
 
 **已有设备先看版本号。** 管理中心显示 2012 且两个客户端已更新，就不需要再安装这批包。升级树莓派不会更新云端进程。普通升级不要换绑，也不用重新配置 Samba。
@@ -166,19 +167,117 @@ ss -Hltpn 'sport = :18083'
 4. 确认 TCP 18083 已获准且空闲，专用数字 UID/GID 53471 未被使用。启动脚本按固定目录选择端口，不能随意改名。按上一节校验、启动、核验进程和监听，再完成家庭端绑定与跨网验收。无需 Docker 或新的系统服务。网络访问策略由服务器管理员处理。
 5. 公网地址或端口变动时同步更新 Windows 构建用的地址文件并重建客户端。切换身份后重新绑定家庭端、同步手机、核对 Windows 授权。仅替换中转程序且沿用原地址与凭据时不需要重新生成绑定。
 
+## 全新开发环境
+
+以下步骤从一台 Windows x64 电脑开始，命令使用 PowerShell 7。**开发和测试不需要树莓派、真实媒体盘、线上中转或发布私钥。** 只做后端时完成第 1、2 步即可。只做客户端时完成第 1、3 步。正式发版再看[构建机准备](#构建机准备)。
+
+### 1. 选择工具并拉取源码
+
+先安装 Git 和 PowerShell 7.3+，再按任务安装下表中的工具。版本是项目验证过的组合。安装在其他位置时按实际路径设置环境变量。首次联网需能访问 GitHub、对应的依赖仓库及 SDK 下载源。
+
+| 开发目标 | 所需工具 | 可以稍后再装 |
+| --- | --- | --- |
+| 服务端和接口 | Go 1.26.12，版本见 [go.mod](../server/go.mod) | 纯 Go SQLite 驱动无需单独启动数据库。转码集成测试才需要支持 fd 输入的 FFmpeg 和 ffprobe |
+| 管理网页 | Go、Node.js。页面资源随 Go 程序嵌入 | 运行浏览器测试时再准备 Chrome 和可由 Node 加载的 Playwright |
+| Flutter 客户端 | Flutter 3.50.4，内含 Dart 3.14.4 | 跑组件测试无需 Android SDK 或 Windows 原生打包工具 |
+| 打包和部署脚本 | Python 3.10+，项目验证过 3.15.2 | 各端附加工具见[构建机准备](#构建机准备) |
+
+在计划存放源码的父目录中执行一次。以下命令均不需要管理员权限。
+
+```powershell
+git clone --branch main https://github.com/limxinhuang/LitePlay.git
+Set-Location LitePlay
+git status --short --branch
+git log -1 --oneline
+```
+
+接下来所有示例都从仓库根目录开始。先读 [STATUS.md](../STATUS.md) 末尾、[项目约定](../AGENTS.md) 和 [AI 开发交接](AI_HANDOFF.md)。检查项目中是否已有未提交改动，再开始编辑。
+
+### 2. 运行 Go 服务端测试
+
+确认 `go` 在 PATH 中。若按本项目工具布局解压，可先执行 `$env:Path = "$HOME\tools\go1.26.12\go\bin;$env:Path"`。新环境保留可用的 Go 模块下载源，空缓存时不要设置 `GOPROXY=off`。
+
+```powershell
+go version
+$env:CGO_ENABLED = '0'
+go -C server mod download
+go -C server test -count=1 -run '^Test(CatalogScope|FoldersAndStream|LocalBoundary)$' -v .
+```
+
+预期三个测试通过，覆盖目录范围、视频读取和本机访问边界。测试使用临时数据。`-C server` 指定 Go 模块所在目录，省略它会在仓库根目录找不到 `go.mod`。
+
+可选的本机试运行会创建独立的空媒体目录和数据库目录。确认本机 8080 端口空闲后再运行。已有其他服务使用该端口时，跳过此步骤。
+
+```powershell
+$demo = Join-Path $env:TEMP ("liteplay-demo-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path "$demo\media" -Force | Out-Null
+go -C server run . -media "$demo\media" -data "$demo\data"
+```
+
+另开终端运行 `Invoke-RestMethod http://127.0.0.1:8080/health`，或在本机浏览器打开 `http://127.0.0.1:8080/`。空目录没有影片是正常结果。按 Ctrl+C 结束。此模式只监听回环地址，树莓派的 8443 常驻管理中心需单独部署。
+
+### 3. 运行客户端测试
+
+将 Flutter SDK 解压至 `$HOME\tools\flutter` 或修改下方第一行。先让 Flutter 初始化 SDK，再使用随附的 Dart 还原依赖。以下设置仅对当前终端生效。
+
+```powershell
+$env:FLUTTER_ROOT = "$HOME\tools\flutter"
+$env:Path = "$env:FLUTTER_ROOT\bin;$env:Path"
+flutter --version
+dart --version
+foreach ($app in 'client', 'move_ui', 'desktop') {
+    Push-Location $app
+    try {
+        dart pub get --enforce-lockfile
+        if ($LASTEXITCODE) { throw "依赖还原失败 $app" }
+    } finally { Pop-Location }
+}
+```
+
+`desktop` 引用 `client` 和 `move_ui` 两个本地包。首次还原需要联网。Windows 打包脚本后续会使用离线缓存，若报包缺失，先在同一用户和同一 SDK 下重新执行上面的还原命令。不要删除锁文件或直接升级所有依赖。
+
+```powershell
+Push-Location client
+flutter test --no-pub -r expanded
+Pop-Location
+Push-Location desktop
+flutter test --no-pub -r expanded
+Pop-Location
+git status --short --branch
+```
+
+两组测试应分别报告 `All tests passed!`。检查是否意外修改了受跟踪文件。如需静态检查、真实 FFmpeg 测试、管理中心浏览器测试或 Linux 文件权限测试，按[开发验证清单](AI_HANDOFF.md#在新工作区验证)继续。纯本地开发到这里即可。
+
 ## 构建机准备
 
-仅有源码时需要准备相应平台的工具和私有材料。已拿到可信发行包的用户可以跳过。
+先完成[全新开发环境](#全新开发环境)中对应的工具和依赖准备。从项目根目录运行 `python -B build.py --help` 确认入口。按需构建单个平台即可。发布凭据只由授权维护者在项目外配置，不写入仓库或聊天。
 
 | 目标 | 必需条件或容易遗漏的配置 |
 | --- | --- |
 | 共同 | Windows 构建机，Python 3.10+，PowerShell 7.3+，Go 1.26.12。Flutter 客户端需要匹配锁文件的 SDK 和依赖缓存 |
-| 树莓派 | Python cryptography、原发布私钥 `%LOCALAPPDATA%\LitePlay\signing\release.key`。缺少原密钥时不能给现有设备签发更新 |
-| Windows | Flutter、LLVM-MinGW、7-Zip、离线依赖。`%LOCALAPPDATA%\LitePlay\relay-address.txt` 写一行 `公网IPv4:18083`，用实际 IP。应用会包含此地址，请勿公开分发 |
-| Android | Flutter、Android SDK、Java 和原安卓签名身份。当前 [Gradle 配置](../client/android/app/build.gradle.kts) 在 release 构建使用 debug 签名配置，换电脑可能无法覆盖旧安装，发布前核对证书 |
+| 树莓派 | 用 `python -m pip install cryptography` 安装签名依赖。更新现有设备需同一发布私钥 `%LOCALAPPDATA%\LitePlay\signing\release.key`。缺少原密钥时不能给现有设备签发更新 |
+| Windows | 先执行 `flutter precache --windows`。安装 LLVM-MinGW 到 `%USERPROFILE%\tools\llvm-mingw-20261215-ucrt-x86_64`，确保 7-Zip 位于 `%ProgramFiles%\7-Zip\7z.exe`。首次完整构建会下载并校验 mpv 和 ANGLE。`%LOCALAPPDATA%\LitePlay\relay-address.txt` 写一行 `公网IPv4:18083`，用实际 IP。应用会包含此地址，请勿公开分发 |
+| Android | 安装 JDK 17 并配置 `JAVA_HOME`。Android SDK 默认放在 `%USERPROFILE%\tools\android-sdk`，准备 Platform 36、Build Tools 36.0.0 和 NDK 28.2.13676358。先用 `flutter doctor -v` 检查配置及许可证。当前 [Gradle 配置](../client/android/app/build.gradle.kts) 在 release 构建使用 debug 签名配置，默认签名库为 `%USERPROFILE%\.android\debug.keystore`。覆盖安装要求签名一致 |
 | 中转 | Go 交叉构建 Linux amd64，私有凭据独立保管。归档内不含绑定 |
 
-有旧版和新版 APK 时，可在装有 Android SDK Build Tools 的电脑上分别执行 `apksigner verify --print-certs 文件路径`，核对签名证书 SHA-256 摘要。请比较证书摘要，两个版本的 APK 文件哈希通常不同。
+首次配置 Android 时，若 SDK 安装在脚本默认目录，可在当前终端设置 `$env:ANDROID_HOME = "$HOME\tools\android-sdk"` 后运行 `flutter doctor -v`。验证覆盖安装时，对已安装版本的 APK 和待发 APK 分别执行 `apksigner verify --print-certs 文件路径`，核对签名证书 SHA-256 摘要。请比较证书摘要，两个版本的 APK 文件哈希通常不同。
+
+**没有发布密钥时**，仍可在 Windows 验证树莓派编译及生成未签名负载。安装上表的 Python 依赖后，在仓库根目录另开一个 PowerShell 会话执行以下命令。结束后关闭该终端，避免 Linux 交叉编译变量影响 Windows 本机测试。
+
+```powershell
+$env:GOOS = 'linux'
+$env:GOARCH = 'arm64'
+$env:CGO_ENABLED = '0'
+$out = Join-Path $env:TEMP ("liteplay-arm64-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $out | Out-Null
+go -C server build -trimpath -o "$out\liteplay-arm64" .
+if ($LASTEXITCODE) { throw 'ARM64 编译失败' }
+python -B deploy/linux/build-appliance.py "$out\liteplay-arm64" "$out\unsigned" 1 --unsigned
+```
+
+此处的 1 只是本地测试编号，`.unsigned.gz` 不能上传管理中心。若要给一套全新、独立的树莓派环境建立自己的签名身份，按[首次签名说明](RASPBERRY_PI.md#维护者打包)使用独立的项目外密钥目录和输出目录。已有设备沿用其信任的发布身份。
+
+### 正式打包
 
 在仓库根目录按需选择一条执行。以下树莓派示例只适用于本地和目标设备最高版本均为 2012，后续请使用更大的新编号。
 
@@ -189,4 +288,4 @@ python -B build.py android
 python -B build.py relay
 ```
 
-`python -B build.py` 可一次构建四端。树莓派默认编号从本地已有包递增，新电脑上的本地编号可能低于线上版本。先核对已部署构建号，发布前备份需要保留的旧包。构建只更新本机 `releases/`，不推送代码、不安装到设备、也不改变中转。更多验证命令见[开发交接](AI_HANDOFF.md)。
+`python -B build.py` 可一次构建四端。树莓派默认编号从本地已有包递增，空发布目录推算的编号可能低于线上版本。先核对已部署构建号，发布前备份需要保留的旧包。构建只更新本机 `releases/`，不推送代码、不安装到设备、也不改变中转。更多验证命令见[开发交接](AI_HANDOFF.md)。

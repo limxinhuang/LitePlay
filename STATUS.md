@@ -847,3 +847,10 @@ Windows amd64，PowerShell 7.7.0，Go 1.26.12，Flutter 3.50.4，Dart 3.14.4，L
 - Windows x64、PowerShell 7.7、Python 3.15.2、Go 1.26.12。执行 `python -B build.py --help`、`python -B deploy/test-publish.py`（4 项通过）、`node --check server/web/host/panel.js` 和 `go -C server test -count=1 -run '^Test(UnifiedDesktopPair|MovePairCode|DesktopPlaybackPair)$' -v .`（本机回环 3 项通过）。解析两份指南的 6 段 PowerShell 代码，按文档执行 Get-FileHash 核对本地清单 5 项通过，核对中转归档仅含程序、启动脚本和校验清单。
 - 用临时 Python 脚本检查两份新指南、README、相关部署文档及本页顶部链接。首次发现 Windows 章节锚点大小写不一致，修正后 92 个本地链接及锚点复查通过。无未解决的检查失败。
 - 未重新打包、安装、换绑、部署或操作线上服务器。下一步仍是上一节的 Pi 4B 实机验收。换构建机时先核实原发布私钥及 Android 签名证书，勿将凭据放入仓库。
+
+## 2026-12-31 · 全新开发环境
+
+- 在 README 和 AI 交接页加入[从零配置 Windows 开发环境](docs/DEPLOYMENT.md#全新开发环境)入口。按任务拆分后端、Flutter、构建机和正式发布所需条件。另补充[独立安装的签名说明](docs/RASPBERRY_PI.md#维护者打包)。本次只改文档。
+- Windows x64、PowerShell 7.7、Go 1.26.12、Flutter 3.50.4、Dart 3.14.4、Python 3.15.2。在临时目录用 `git clone --no-hardlinks --single-branch --branch main` 从本机仓库克隆 9af44b5。沿用本机 SDK 与缓存，`GOPROXY=off` 下 `go -C server mod download`、`go -C server test -count=1 -run '^Test(CatalogScope|FoldersAndStream|LocalBoundary)$' -v .` 和单独的 TestRenditionMigration 通过。client、move_ui、desktop 依次执行 `dart pub get --offline --enforce-lockfile` 成功。client 和 desktop 分别运行 `flutter test --no-pub -r expanded` 通过 32 和 6 项。临时克隆工作区干净。
+- 解析两份指南内 12 段 PowerShell 示例。按文档交叉编译 linux/arm64 并运行 `build-appliance.py` 的 `--unsigned` 模式，临时目录生成未签名负载和校验清单。未使用发布密钥，未修改正式发行包。自动审批拒绝了包含本地服务启停和临时目录清理的组合命令，未返回具体原因。用上述 Go 测试验证访问边界和目录读取，未手动验证 8080 试运行。
+- 尚未在无缓存的全新 Windows 系统验证首次联网下载和完整原生打包，下一步在独立环境按指南核对这些步骤。未安装到设备或变更线上服务。

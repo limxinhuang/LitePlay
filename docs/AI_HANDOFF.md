@@ -48,6 +48,8 @@
 
 ## 在新工作区验证
 
+首次接手从[全新开发环境](DEPLOYMENT.md#全新开发环境)开始。按本次任务选择 Go 服务端、Flutter 客户端或打包工具，先跑通最小测试，再按下方清单验证改动。普通开发无需签名私钥、SSH 私钥或线上中转凭据。
+
 从仓库根目录运行。先看 [AGENTS.md](../AGENTS.md)。Windows 使用 PowerShell 7，核对 Go 1.26.12、Python 3.10+、Flutter 及 FFmpeg。工具路径按所用电脑配置。已有本机工具链时可对当前会话执行 `$env:Path = "$HOME/tools/go1.26.12/go/bin;$HOME/tools/flutter/bin;$env:Path"`。
 
 ```powershell
@@ -74,7 +76,7 @@ git diff --check
 
 - `-short` 跳过真实 FFmpeg 集成。单独检查 `TestRenditionFFmpeg` 有无执行。Windows 无法覆盖 Linux 文件描述符传递、跨挂载限制和暂停信号。
 - 改管理页时需 Node 能解析 `playwright`、本机安装 Chrome。在单独的 PowerShell 会话设置 `$env:LITEPLAY_BROWSER_TEST='1'`，运行 `go -C server test -count=1 -run '^TestHostBrowser$' -v -timeout=185s .`。测试使用临时回环站点。并发重负载下遇到登录超时，先单独重跑并记录两次结果。
-- Flutter 首次还原依赖时按 `client`、`move_ui`、`desktop` 的顺序在各目录运行 `flutter pub get --enforce-lockfile`。不要为消除工具提示批量升级依赖。锁文件冲突时先核对 Flutter 版本及 path 依赖。
+- Flutter 首次还原依赖时按 `client`、`move_ui`、`desktop` 的顺序在各目录运行 `dart pub get --enforce-lockfile`（先配置 `FLUTTER_ROOT`）。不要为消除工具提示批量升级依赖。锁文件冲突时先核对 Flutter 版本及 path 依赖。
 
 ```powershell
 Push-Location client

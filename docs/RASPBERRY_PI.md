@@ -43,7 +43,9 @@ bash ~/install-liteplay.sh
 python build.py pi
 ```
 
-产物写入 `releases/RaspberryPi/`。该入口只用已有密钥，构建号按本地升级包递增。换构建机时参见[打包说明](../README.md#构建和发布)。首次创建独立签名身份时才使用底层脚本的显式输出模式 `python deploy/linux/build-appliance.py <ARM64程序> <新目录> <构建号>`。
+产物写入 `releases/RaspberryPi/`。该入口只用已有密钥，构建号按本地升级包递增。首次配置见[构建机准备](DEPLOYMENT.md#构建机准备)。
+
+仅在另建一套独立安装时，使用 `python -B deploy/linux/build-appliance.py <ARM64程序> <全新输出目录> <构建号> --keys <项目外专用密钥目录>`。替换全部占位符，密钥目录与分发目录必须分开。首次使用空密钥目录会创建 `release.key`，请妥善保护。后续对该系列发版继续指定同一目录并加 `--existing-key`，使用更高构建号和新的输出目录。默认 `build.py pi` 使用上文的默认密钥位置，不会自动选择自定义目录。
 
 ## M12 手动启动版，已安装 M13 可跳过以下步骤
 
